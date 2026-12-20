@@ -1,0 +1,10 @@
+version = 1
+
+# Foundation: networks, DNS, the cluster and its Talos nodes, registry, secrets backend.
+# Add the runtime of the Pulumi program's language (nodejs, python3, go) once it is chosen.
+[install]
+pulumi.pkg-path = "pulumi-bin"
+talosctl.pkg-path = "talosctl"
+
+[options]
+systems = ["aarch64-darwin", "x86_64-darwin", "aarch64-linux", "x86_64-linux"]
