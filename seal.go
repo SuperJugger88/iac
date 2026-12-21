@@ -25,6 +25,8 @@ type sealInputs struct {
 
 const (
 	unsealKeyName = "homelab-unseal"
+	// Encrypts the secrets inside this stack's state (`pulumi stack change-secrets-provider hashivault://homelab-pulumi`).
+	stateKeyName = "homelab-pulumi"
 	// sealServiceName names the seal host inside the cluster and in its certificate (no IP SAN).
 	sealServiceName = "openbao-seal"
 	sealServerName  = sealServiceName + ".openbao.svc"
@@ -62,12 +64,14 @@ func configureAutoUnseal(ctx *pulumi.Context, cfg sealInputs) (pulumi.StringOutp
 		return pulumi.StringOutput{}, err
 	}
 
-	// Losing this key makes the cluster OpenBao's data unrecoverable.
-	if _, err := transit.NewSecretBackendKey(ctx, unsealKeyName, &transit.SecretBackendKeyArgs{
-		Backend: mount.Path,
-		Name:    pulumi.String(unsealKeyName),
-	}, pulumi.Provider(provider), pulumi.Protect(true)); err != nil {
-		return pulumi.StringOutput{}, err
+	// Losing either key makes the data it encrypts unrecoverable: the cluster OpenBao, the secrets in Pulumi state.
+	for _, name := range []string{unsealKeyName, stateKeyName} {
+		if _, err := transit.NewSecretBackendKey(ctx, name, &transit.SecretBackendKeyArgs{
+			Backend: mount.Path,
+			Name:    pulumi.String(name),
+		}, pulumi.Provider(provider), pulumi.Protect(true)); err != nil {
+			return pulumi.StringOutput{}, err
+		}
 	}
 
 	policy, err := vault.NewPolicy(ctx, "openbao-autounseal", &vault.PolicyArgs{

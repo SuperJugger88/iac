@@ -34,6 +34,8 @@ var remoteRepos = []repoSpec{
 	{key: registryRemotes["quay.io"], format: "docker", upstream: "https://quay.io"},
 	{key: registryRemotes["registry.k8s.io"], format: "docker", upstream: "https://registry.k8s.io"},
 	{key: registryRemotes["registry.dagger.io"], format: "docker", upstream: "https://registry.dagger.io"},
+	{key: registryRemotes["gcr.io"], format: "docker", upstream: "https://gcr.io"},
+	{key: registryRemotes["cgr.dev"], format: "docker", upstream: "https://cgr.dev"},
 	{key: "go-remote", format: "go", upstream: "https://proxy.golang.org"},
 	{key: "npm-remote", format: "npm", upstream: "https://registry.npmjs.org"},
 	{key: "pypi-remote", format: "pypi", upstream: "https://pypi.org"},
@@ -48,6 +50,10 @@ var remoteRepos = []repoSpec{
 	{key: "alpine-remote", format: "alpine", upstream: "https://dl-cdn.alpinelinux.org/alpine"},
 	{key: "debian-remote", format: "debian", upstream: "https://deb.debian.org/debian"},
 	{key: "huggingface-remote", format: "huggingface", upstream: "https://huggingface.co"},
+	// Release assets (Grafana datasource plugins) and pinned raw files (dashboards and alert rules the
+	// victoria-metrics sync-job loads), served as `/api/v1/repositories/<key>/download/<path>`.
+	{key: "github-remote", format: "generic", upstream: "https://github.com"},
+	{key: "github-raw-remote", format: "generic", upstream: "https://raw.githubusercontent.com"},
 }
 
 // HTTP Helm repositories of `gitops/appsets/platform.yaml`; OCI charts come through the image remotes.
@@ -72,6 +78,7 @@ var helmUpstreams = []string{
 	"https://kubernetes-sigs.github.io/external-dns",
 	"https://charts.crossplane.io/stable",
 	"https://vmware-tanzu.github.io/helm-charts",
+	"https://prometheus-community.github.io/helm-charts",
 }
 
 // helmRemoteKey must match the key the `platform` ApplicationSet template derives from `repoURL`.

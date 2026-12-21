@@ -7,7 +7,7 @@ require (
 	github.com/pulumi/pulumi-kubernetes/sdk/v4 v4.35.2
 	github.com/pulumi/pulumi-random/sdk/v4 v4.21.6
 	github.com/pulumi/pulumi-terraform-provider/sdks/go/artifact-keeper v0.0.0-00010101000000-000000000000
-	github.com/pulumi/pulumi-terraform-provider/sdks/go/minio/v3 v3.0.0-00010101000000-000000000000
+	github.com/pulumi/pulumi-terraform-provider/sdks/go/rustfs v0.0.0-00010101000000-000000000000
 	github.com/pulumi/pulumi-vault/sdk/v7 v7.14.1
 	github.com/pulumi/pulumi/sdk/v3 v3.282.0
 	github.com/pulumiverse/pulumi-talos/sdk v0.8.1
@@ -126,4 +126,4 @@ require (
 
 replace github.com/pulumi/pulumi-terraform-provider/sdks/go/artifact-keeper => ./sdks/artifact-keeper
 
-replace github.com/pulumi/pulumi-terraform-provider/sdks/go/minio/v3 => ./sdks/minio
+replace github.com/pulumi/pulumi-terraform-provider/sdks/go/rustfs => ./sdks/rustfs
