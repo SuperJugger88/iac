@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Foundation and stateful API configuration with **Pulumi** (TypeScript):
+Foundation and stateful API configuration with **Pulumi** (Go):
 
-- `src/cluster.ts` — Talos Linux nodes, `kubeconfig`, Cilium + Argo CD + root App-of-Apps handoff.
-  Do not deploy steady-state Kubernetes workloads here: once `homelab` `Application` exists, `gitops` owns them.
-- `src/openbao.ts` — OpenBao KV-v2, PKI internal CA, Kubernetes auth roles for External Secrets & cert-manager.
-- `src/sso.ts` — Zitadel project, OIDC & SAML v2 clients; writes generated client secrets straight into OpenBao KV.
-- `src/github.ts` — GitHub Actions variables (`DAGGER_ENGINE` and Artifact Keeper package proxies).
-- Verify before committing: `npm run typecheck`.
+- `cluster.go` — Talos Linux nodes, `kubeconfig`, Cilium + Argo CD + root `homelab` `Application` (`appsets/`).
+  Do not deploy steady-state Kubernetes workloads here: once `homelab` exists, `gitops` ApplicationSets own them.
+- `openbao.go` — OpenBao KV-v2, PKI internal CA, Kubernetes auth roles for External Secrets & cert-manager.
+- `sso.go` — Zitadel project, OIDC & SAML v2 clients; writes generated client secrets straight into OpenBao KV.
+- `github.go` — GitHub Actions variables (`DAGGER_ENGINE` and Artifact Keeper package proxies).
+- Verify before committing: `dagger check --env ci` (runs `go`, `golangci-lint`, `staticcheck`, Trivy, zizmor).

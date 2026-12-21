@@ -1,0 +1,26 @@
+# ci-flow checks (`dagger.toml` includes its preset) on the shared Dagger engine.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dagger:
+    # Skipped until the repository variable DAGGER_ENGINE points at an engine (`-` is the placeholder).
+    if: vars.DAGGER_ENGINE != '' && vars.DAGGER_ENGINE != '-'
+    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@397b262e26c0bf3ddd4401872c025fce8d511e61 # v2.1.1
+    with:
+      engine: ${{ vars.DAGGER_ENGINE }}
+    # The called workflow's publish job declares these; GitHub requires them even when publish is off.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write

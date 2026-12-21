@@ -1,5 +1,15 @@
 # Team toolchain for this repository; end environments get theirs from provision/environments (Flox).
 [tools]
-node = "26.15.1"
-pulumi = "3.281.0"
+go = "1.27.5"
+pulumi = "3.282.0"
 talosctl = "1.14.8"
+
+# Dagger 1.0 beta for `dagger check` (ci-flow preset); betas ship to dl.dagger.io, not GitHub Releases.
+[tools."http:dagger"]
+version = "1.0.0-beta.33"
+url = 'https://dl.dagger.io/dagger/releases/{{ version }}/dagger_v{{ version }}_{{ os(macos="darwin") }}_{{ arch(x64="amd64") }}.tar.gz'
+checksum_url = "https://dl.dagger.io/dagger/releases/{{ version }}/checksums.txt"
+version_list_url = "https://api.github.com/repos/dagger/dagger/tags?per_page=100"
+version_expr = 'map(filter(fromJSON(body), { #.name matches "^v[0-9]" }), { trimPrefix(#.name, "v") })'
+version_order = "semver"
+prerelease = true

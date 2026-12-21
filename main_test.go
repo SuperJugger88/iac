@@ -1,0 +1,112 @@
+package main
+
+import (
+	"sync"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+)
+
+type unitMocks struct {
+	mu      sync.Mutex
+	created []string
+}
+
+func (m *unitMocks) NewResource(args pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+	m.mu.Lock()
+	m.created = append(m.created, args.TypeToken+":"+args.Name)
+	m.mu.Unlock()
+
+	outs := args.Inputs.Copy()
+	switch args.TypeToken {
+	case "talos:machine/secrets:Secrets":
+		outs["clientConfiguration"] = resource.NewObjectProperty(resource.PropertyMap{
+			"caCertificate":     resource.NewStringProperty("test-ca"),
+			"clientCertificate": resource.NewStringProperty("test-cert"),
+			"clientKey":         resource.NewStringProperty("test-key"),
+		})
+		outs["machineSecrets"] = resource.NewObjectProperty(resource.PropertyMap{})
+	case "talos:cluster/kubeconfig:Kubeconfig":
+		outs["kubeconfigRaw"] = resource.NewStringProperty("apiVersion: v1\nkind: Config\n")
+	case "vault:pkisecret/secretBackendRootCert:SecretBackendRootCert":
+		outs["certificate"] = resource.NewStringProperty("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+	case "zitadel:index/applicationOidc:ApplicationOidc":
+		outs["clientId"] = resource.NewStringProperty("cid-" + args.Name)
+		outs["clientSecret"] = resource.NewStringProperty("csec-" + args.Name)
+	}
+	return args.Name + "-id", outs, nil
+}
+
+func (m *unitMocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	if args.Token == "talos:machine/getConfiguration:getConfiguration" {
+		return resource.PropertyMap{
+			"machineConfiguration": resource.NewStringProperty("version: v1alpha1"),
+		}, nil
+	}
+	return resource.PropertyMap{}, nil
+}
+
+func TestStackModules(t *testing.T) {
+	mocks := &unitMocks{}
+	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+		if _, err := deployCluster(ctx, clusterInputs{
+			clusterName:     "homelab",
+			clusterEndpoint: "https://10.0.0.10:6443",
+			controlPlaneIPs: []string{"10.0.0.10"},
+			workerIPs:       []string{"10.0.0.11"},
+			gitopsRepoURL:   "https://github.com/superjugger88/gitops.git",
+		}); err != nil {
+			return err
+		}
+
+		bao, err := configureOpenBao(ctx, openBaoInputs{
+			address:          "https://bao.homelab.internal",
+			token:            pulumi.String("s.test"),
+			kubernetesHost:   "https://kubernetes.default.svc",
+			kubernetesCaCert: pulumi.String("ca"),
+			internalDomain:   "homelab.internal",
+		})
+		if err != nil {
+			return err
+		}
+
+		if _, err := configureSSO(ctx, ssoInputs{
+			zitadelDomain:         "auth.homelab.internal",
+			zitadelJwtProfileJSON: pulumi.String(`{"type":"application"}`),
+			orgID:                 "1",
+			internalDomain:        "homelab.internal",
+			openbaoProvider:       bao.provider,
+			kvMountPath:           bao.kvPath,
+			rootCaCert:            bao.rootCaCert,
+			samlApps: []samlClientSpec{
+				{Name: "example-saml", EntityID: "https://sp.homelab.internal/metadata", AcsURL: "https://sp.homelab.internal/acs"},
+			},
+		}); err != nil {
+			return err
+		}
+
+		return configureGitHubCI(ctx, githubInputs{
+			owner:              "SuperJugger88",
+			repositories:       []string{"ci-flow", "gitops", "iac", "provision"},
+			daggerEngine:       "tcp://dagger-engine.dagger.svc.cluster.local:1234",
+			artifactKeeperHost: "artifacts.homelab.internal",
+		})
+	}, pulumi.WithMocks("homelab-iac", "test", mocks))
+	if err != nil {
+		t.Fatalf("stack synthesis failed: %v", err)
+	}
+	if len(mocks.created) < 40 {
+		t.Fatalf("expected >= 40 synthesized resources across cluster/openbao/sso/github, got %d", len(mocks.created))
+	}
+}
+
+func TestDeployClusterRejectsEmptyControlPlane(t *testing.T) {
+	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+		_, err := deployCluster(ctx, clusterInputs{clusterName: "homelab"})
+		return err
+	}, pulumi.WithMocks("homelab-iac", "test", &unitMocks{}))
+	if err == nil {
+		t.Fatal("expected error when controlPlaneIps is empty")
+	}
+}
