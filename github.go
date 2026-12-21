@@ -13,9 +13,8 @@ type githubInputs struct {
 	repositories       []string
 	daggerEngine       string
 	artifactKeeperHost string
-	// Cosign key pair secrets for offline image signing; nil leaves signing keyless.
-	cosignKey      pulumi.StringInput
-	cosignPassword pulumi.StringInput
+	// OpenBao as seen from the in-cluster Dagger engine; CI signs images through its transit engine.
+	openbaoAddress string
 }
 
 func configureGitHubCI(ctx *pulumi.Context, cfg githubInputs) error {
@@ -29,6 +28,9 @@ func configureGitHubCI(ctx *pulumi.Context, cfg githubInputs) error {
 	type kvPair struct{ name, value string }
 	vars := []kvPair{
 		{name: "DAGGER_ENGINE", value: cfg.daggerEngine},
+		{name: "COSIGN_SIGNING_KEY", value: "hashivault://" + cosignKeyName},
+		{name: "OPENBAO_ADDR", value: cfg.openbaoAddress},
+		{name: "OPENBAO_JWT_ROLE", value: "ci-cosign"},
 	}
 	if cfg.artifactKeeperHost != "" {
 		// Trivy pulls its DBs as OCI artifacts from ghcr.io, proxied by the same remote as images.
@@ -43,12 +45,6 @@ func configureGitHubCI(ctx *pulumi.Context, cfg githubInputs) error {
 		)
 	}
 
-	secrets := map[string]pulumi.StringInput{}
-	if cfg.cosignKey != nil {
-		secrets["COSIGN_KEY"] = cfg.cosignKey
-		secrets["COSIGN_PASSWORD"] = cfg.cosignPassword
-	}
-
 	for _, repo := range cfg.repositories {
 		for _, v := range vars {
 			resName := fmt.Sprintf("%s-%s", repo, strings.ToLower(v.name))
@@ -56,15 +52,6 @@ func configureGitHubCI(ctx *pulumi.Context, cfg githubInputs) error {
 				Repository:   pulumi.String(repo),
 				VariableName: pulumi.String(v.name),
 				Value:        pulumi.String(v.value),
-			}, pulumi.Provider(provider)); err != nil {
-				return err
-			}
-		}
-		for name, value := range secrets {
-			if _, err := github.NewActionsSecret(ctx, fmt.Sprintf("%s-%s", repo, strings.ToLower(name)), &github.ActionsSecretArgs{
-				Repository: pulumi.String(repo),
-				SecretName: pulumi.String(name),
-				Value:      value,
 			}, pulumi.Provider(provider)); err != nil {
 				return err
 			}

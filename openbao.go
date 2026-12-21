@@ -4,9 +4,11 @@ import (
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/approle"
+	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/jwt"
 	vaultk8s "github.com/pulumi/pulumi-vault/sdk/v7/go/vault/kubernetes"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/kv"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/pkisecret"
+	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/transit"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
@@ -17,13 +19,19 @@ type openBaoInputs struct {
 	kubernetesCaCert pulumi.StringInput
 	internalDomain   string
 	saltMasterCIDRs  []string
+	// GitHub owner whose `main` and `v*` tag workflows may sign images.
+	githubOwner string
 }
 
 type openBaoOutputs struct {
 	provider   *vault.Provider
 	kvPath     pulumi.StringOutput
 	rootCaCert pulumi.StringOutput
+	// PEM public key of the image signing key, for the Kyverno signature policy.
+	cosignPublicKey pulumi.StringOutput
 }
+
+const cosignKeyName = "homelab-cosign"
 
 func configureOpenBao(ctx *pulumi.Context, cfg openBaoInputs) (*openBaoOutputs, error) {
 	provider, err := vault.NewProvider(ctx, "openbao", &vault.ProviderArgs{
@@ -188,9 +196,69 @@ path "secret/metadata/*" { capabilities = ["read", "list"] }`),
 		return nil, err
 	}
 
+	// Image signing key: CI signs through transit (Cosign `hashivault://homelab-cosign`), so no private key
+	// exists outside OpenBao. Losing it only means re-signing with a new key and updating the policy.
+	transitMount, err := vault.NewMount(ctx, "transit", &vault.MountArgs{
+		Path: pulumi.String("transit"),
+		Type: pulumi.String("transit"),
+	}, pulumi.Provider(provider))
+	if err != nil {
+		return nil, err
+	}
+	cosignKey, err := transit.NewSecretBackendKey(ctx, cosignKeyName, &transit.SecretBackendKeyArgs{
+		Backend: transitMount.Path,
+		Name:    pulumi.String(cosignKeyName),
+		Type:    pulumi.String("ecdsa-p256"),
+	}, pulumi.Provider(provider), pulumi.Protect(true))
+	if err != nil {
+		return nil, err
+	}
+	signPolicy, err := vault.NewPolicy(ctx, "ci-cosign", &vault.PolicyArgs{
+		Name: pulumi.String("ci-cosign"),
+		Policy: pulumi.String(`path "transit/sign/` + cosignKeyName + `" { capabilities = ["update"] }
+path "transit/sign/` + cosignKeyName + `/*" { capabilities = ["update"] }
+path "transit/keys/` + cosignKeyName + `" { capabilities = ["read"] }`),
+	}, pulumi.Provider(provider))
+	if err != nil {
+		return nil, err
+	}
+	githubJwt, err := jwt.NewAuthBackend(ctx, "jwt-github", &jwt.AuthBackendArgs{
+		Path:             pulumi.String("jwt"),
+		Type:             pulumi.String("jwt"),
+		OidcDiscoveryUrl: pulumi.String("https://token.actions.githubusercontent.com"),
+		BoundIssuer:      pulumi.String("https://token.actions.githubusercontent.com"),
+	}, pulumi.Provider(provider))
+	if err != nil {
+		return nil, err
+	}
+	// Only default-branch and release-tag workflows of the owner's repositories sign; pull requests cannot.
+	if _, err := jwt.NewAuthBackendRole(ctx, "ci-cosign-jwt-role", &jwt.AuthBackendRoleArgs{
+		Backend:         githubJwt.Path,
+		RoleName:        pulumi.String("ci-cosign"),
+		RoleType:        pulumi.String("jwt"),
+		UserClaim:       pulumi.String("repository"),
+		BoundAudiences:  pulumi.ToStringArray([]string{"openbao"}),
+		BoundClaimsType: pulumi.String("glob"),
+		BoundClaims: pulumi.StringMap{
+			"repository_owner": pulumi.String(cfg.githubOwner),
+			"ref":              pulumi.String("refs/heads/main,refs/tags/v*"),
+		},
+		TokenPolicies: pulumi.StringArray{signPolicy.Name},
+		TokenTtl:      pulumi.Int(900),
+		TokenMaxTtl:   pulumi.Int(900),
+	}, pulumi.Provider(provider)); err != nil {
+		return nil, err
+	}
+
 	return &openBaoOutputs{
 		provider:   provider,
 		kvPath:     kvMount.Path,
 		rootCaCert: rootCert.Certificate,
+		cosignPublicKey: cosignKey.Keys.ApplyT(func(keys []map[string]string) string {
+			if len(keys) == 0 {
+				return ""
+			}
+			return keys[len(keys)-1]["public_key"]
+		}).(pulumi.StringOutput),
 	}, nil
 }

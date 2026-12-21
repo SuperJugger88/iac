@@ -34,6 +34,10 @@ func (m *unitMocks) NewResource(args pulumi.MockResourceArgs) (string, resource.
 		outs["certificate"] = resource.NewStringProperty("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
 	case "random:index/randomBytes:RandomBytes":
 		outs["base64"] = resource.NewStringProperty("dGVzdA==")
+	case "vault:transit/secretBackendKey:SecretBackendKey":
+		outs["keys"] = resource.NewArrayProperty([]resource.PropertyValue{
+			resource.NewObjectProperty(resource.PropertyMap{"public_key": resource.NewStringProperty("-----BEGIN PUBLIC KEY-----\nv1\n-----END PUBLIC KEY-----")}),
+		})
 	case "vault:index/token:Token":
 		outs["clientToken"] = resource.NewStringProperty("s.autounseal")
 	case "zitadel:index/applicationOidc:ApplicationOidc":
@@ -63,7 +67,7 @@ func TestStackModules(t *testing.T) {
 			gitopsRepoURL:      "https://github.com/superjugger88/gitops.git",
 			loadBalancerCIDR:   "10.0.0.240/28",
 			artifactKeeperHost: "artifacts.homelab.internal",
-			seal:               sealInputs{address: "https://seal.homelab.internal:8200", token: pulumi.String("s.seal"), caCertFile: "/dev/null"},
+			seal:               sealInputs{address: "https://192.168.1.5:8200", token: pulumi.String("s.seal"), caCertFile: "/dev/null"},
 			rootCaCert:         pulumi.String("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"),
 		}); err != nil {
 			return err
@@ -76,6 +80,7 @@ func TestStackModules(t *testing.T) {
 			kubernetesCaCert: pulumi.String("ca"),
 			internalDomain:   "homelab.internal",
 			saltMasterCIDRs:  []string{"10.0.0.5/32"},
+			githubOwner:      "SuperJugger88",
 		})
 		if err != nil {
 			return err
@@ -101,8 +106,7 @@ func TestStackModules(t *testing.T) {
 			repositories:       []string{"ci-flow", "gitops", "iac", "provision"},
 			daggerEngine:       "tcp://dagger-engine.dagger.svc.cluster.local:1234",
 			artifactKeeperHost: "artifacts.homelab.internal",
-			cosignKey:          pulumi.String("key"),
-			cosignPassword:     pulumi.String("pw"),
+			openbaoAddress:     "http://openbao.openbao.svc.cluster.local:8200",
 		})
 	}, pulumi.WithMocks("homelab-iac", "test", mocks))
 	if err != nil {
@@ -146,5 +150,23 @@ func TestDeployClusterRejectsEmptyControlPlane(t *testing.T) {
 	}, pulumi.WithMocks("homelab-iac", "test", &unitMocks{}))
 	if err == nil {
 		t.Fatal("expected error when controlPlaneIps is empty")
+	}
+}
+
+// The seal Service resolves through an EndpointSlice, which takes IPs only.
+func TestSealServiceAddress(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"https://192.168.1.5:8200":           true,
+		"https://[fd00::5]:8200":             true,
+		"https://seal.homelab.internal:8200": false,
+		"http://192.168.1.5:8200":            false,
+		"https://192.168.1.5":                false,
+	} {
+		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			return sealService(ctx, addr)
+		}, pulumi.WithMocks("homelab-iac", "test", &unitMocks{}))
+		if (err == nil) != ok {
+			t.Errorf("sealService(%q): err = %v, want ok = %v", addr, err, ok)
+		}
 	}
 }

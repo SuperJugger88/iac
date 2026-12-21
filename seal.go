@@ -1,12 +1,21 @@
 package main
 
 import (
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+
+	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
+	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
+	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/transit"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// sealInputs reach the seal OpenBao outside the cluster (provision role `seal`).
+// sealInputs reach the seal OpenBao outside the cluster (provision role `seal`); address is
+// `https://<ip>:8200`, an IP since Knot DNS starts after the cluster OpenBao.
 type sealInputs struct {
 	address    string
 	token      pulumi.StringInput
@@ -14,12 +23,17 @@ type sealInputs struct {
 	caCert     string
 }
 
-const unsealKeyName = "homelab-unseal"
+const (
+	unsealKeyName = "homelab-unseal"
+	// sealServiceName names the seal host inside the cluster and in its certificate (no IP SAN).
+	sealServiceName = "openbao-seal"
+	sealServerName  = sealServiceName + ".openbao.svc"
+)
 
 // sealStanza is loaded by the cluster OpenBao as a second `-config` file; the token arrives as BAO_TOKEN.
-func sealStanza(address string) string {
+func sealStanza() string {
 	return `seal "transit" {
-  address     = "` + address + `"
+  address     = "https://` + sealServerName + `:8200"
   mount_path  = "transit/"
   key_name    = "` + unsealKeyName + `"
   tls_ca_cert = "/openbao/seal/ca.crt"
@@ -31,9 +45,10 @@ func sealStanza(address string) string {
 // encrypt/decrypt with it. The cluster OpenBao renews the token itself; the key never leaves the seal host.
 func configureAutoUnseal(ctx *pulumi.Context, cfg sealInputs) (pulumi.StringOutput, error) {
 	provider, err := vault.NewProvider(ctx, "openbao-seal", &vault.ProviderArgs{
-		Address:    pulumi.String(cfg.address),
-		Token:      cfg.token,
-		CaCertFile: pulumi.String(cfg.caCertFile),
+		Address:       pulumi.String(cfg.address),
+		Token:         cfg.token,
+		CaCertFile:    pulumi.String(cfg.caCertFile),
+		TlsServerName: pulumi.String(sealServerName),
 	})
 	if err != nil {
 		return pulumi.StringOutput{}, err
@@ -75,4 +90,49 @@ path "transit/decrypt/` + unsealKeyName + `" { capabilities = ["update"] }`),
 		return pulumi.StringOutput{}, err
 	}
 	return token.ClientToken, nil
+}
+
+// sealService maps `openbao-seal.openbao.svc` onto the seal host's IP: the cluster OpenBao unseals and
+// VictoriaMetrics scrapes through one name that the seal certificate carries.
+func sealService(ctx *pulumi.Context, address string, opts ...pulumi.ResourceOption) error {
+	u, err := url.Parse(address)
+	if err != nil {
+		return fmt.Errorf("sealAddress: %w", err)
+	}
+	ip := net.ParseIP(u.Hostname())
+	port, perr := strconv.Atoi(u.Port())
+	if u.Scheme != "https" || ip == nil || perr != nil {
+		return fmt.Errorf("sealAddress %q: want https://<ip>:<port>", address)
+	}
+	family := "IPv4"
+	if ip.To4() == nil {
+		family = "IPv6"
+	}
+	labels := pulumi.StringMap{"app.kubernetes.io/name": pulumi.String(sealServiceName)}
+	svc, err := apiextensions.NewCustomResource(ctx, sealServiceName, &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("v1"),
+		Kind:       pulumi.String("Service"),
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(sealServiceName), Namespace: pulumi.String("openbao"), Labels: labels},
+		OtherFields: kubernetes.UntypedArgs{
+			"spec": pulumi.Map{"ports": pulumi.MapArray{pulumi.Map{"name": pulumi.String("https"), "port": pulumi.Int(8200), "targetPort": pulumi.Int(port)}}},
+		},
+	}, opts...)
+	if err != nil {
+		return err
+	}
+	_, err = apiextensions.NewCustomResource(ctx, sealServiceName+"-host", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("discovery.k8s.io/v1"),
+		Kind:       pulumi.String("EndpointSlice"),
+		Metadata: &metav1.ObjectMetaArgs{
+			Name:      pulumi.String(sealServiceName + "-host"),
+			Namespace: pulumi.String("openbao"),
+			Labels:    pulumi.StringMap{"kubernetes.io/service-name": pulumi.String(sealServiceName)},
+		},
+		OtherFields: kubernetes.UntypedArgs{
+			"addressType": pulumi.String(family),
+			"endpoints":   pulumi.MapArray{pulumi.Map{"addresses": pulumi.StringArray{pulumi.String(ip.String())}}},
+			"ports":       pulumi.MapArray{pulumi.Map{"name": pulumi.String("https"), "port": pulumi.Int(port), "protocol": pulumi.String("TCP")}},
+		},
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{svc}))...)
+	return err
 }

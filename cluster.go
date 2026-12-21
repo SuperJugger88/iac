@@ -221,14 +221,17 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 			Namespace: pulumi.String("openbao"),
 		},
 		OtherFields: kubernetes.UntypedArgs{
-			"type":       pulumi.String("Opaque"),
+			"type": pulumi.String("Opaque"),
 			"stringData": pulumi.Map{
 				"token":    sealToken,
 				"ca.crt":   pulumi.String(cfg.seal.caCert),
-				"seal.hcl": pulumi.String(sealStanza(cfg.seal.address)),
+				"seal.hcl": pulumi.String(sealStanza()),
 			},
 		},
 	}, pulumi.Provider(k8sProvider), pulumi.DependsOn([]pulumi.Resource{openbaoNs})); err != nil {
+		return nil, err
+	}
+	if err := sealService(ctx, cfg.seal.address, pulumi.Provider(k8sProvider), pulumi.DependsOn([]pulumi.Resource{openbaoNs})); err != nil {
 		return nil, err
 	}
 

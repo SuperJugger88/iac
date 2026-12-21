@@ -18,6 +18,10 @@ func main() {
 		if artifactKeeperHost == "" {
 			artifactKeeperHost = "artifacts." + internalDomain
 		}
+		githubOwner := cfg.Get("githubOwner")
+		if githubOwner == "" {
+			githubOwner = "SuperJugger88"
+		}
 
 		// 2a. OpenBao auth/PKI/KV (`homelab-iac:enablePlatform=true`, after Argo CD brings it up).
 		// Configured before the cluster so its root CA reaches the Talos nodes' trusted roots.
@@ -33,11 +37,13 @@ func main() {
 				kubernetesCaCert: cfg.RequireSecret("kubernetesCaCert"),
 				internalDomain:   internalDomain,
 				saltMasterCIDRs:  saltMasterCIDRs,
+				githubOwner:      githubOwner,
 			})
 			if err != nil {
 				return err
 			}
 			ctx.Export("rootCaCert", bao.rootCaCert)
+			ctx.Export("cosignPublicKey", bao.cosignPublicKey)
 		}
 
 		// 1. Talos cluster + Cilium + Argo CD bootstrap (`homelab-iac:enableCluster=true`).
@@ -113,10 +119,6 @@ func main() {
 
 		// 3. GitHub self-hosted CI & Artifact Keeper proxy variables (`homelab-iac:enableGitHub=true`).
 		if cfg.GetBool("enableGitHub") {
-			owner := cfg.Get("githubOwner")
-			if owner == "" {
-				owner = "SuperJugger88"
-			}
 			var repos []string
 			if err := cfg.TryObject("githubRepositories", &repos); err != nil || len(repos) == 0 {
 				repos = []string{"ci-flow", "gitops", "iac", "provision"}
@@ -125,17 +127,13 @@ func main() {
 			if daggerEngine == "" {
 				daggerEngine = "tcp://dagger-engine.dagger.svc.cluster.local:1234"
 			}
-			gh := githubInputs{
-				owner:              owner,
+			if err := configureGitHubCI(ctx, githubInputs{
+				owner:              githubOwner,
 				repositories:       repos,
 				daggerEngine:       daggerEngine,
 				artifactKeeperHost: artifactKeeperHost,
-			}
-			if key, err := cfg.TrySecret("cosignPrivateKey"); err == nil {
-				gh.cosignKey = key
-				gh.cosignPassword = cfg.RequireSecret("cosignPassword")
-			}
-			if err := configureGitHubCI(ctx, gh); err != nil {
+				openbaoAddress:     "http://openbao.openbao.svc.cluster.local:8200",
+			}); err != nil {
 				return err
 			}
 		}
