@@ -1,23 +1,30 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
 	helmv4 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/helm/v4"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
+	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumiverse/pulumi-talos/sdk/go/talos/cluster"
 	"github.com/pulumiverse/pulumi-talos/sdk/go/talos/machine"
 )
 
 type clusterInputs struct {
-	clusterName     string
-	clusterEndpoint string
-	controlPlaneIPs []string
-	workerIPs       []string
-	gitopsRepoURL   string
+	clusterName        string
+	clusterEndpoint    string
+	controlPlaneIPs    []string
+	workerIPs          []string
+	gitopsRepoURL      string
+	loadBalancerCIDR   string
+	artifactKeeperHost string
+	// Internal root CA from OpenBao; nil until the platform stage has created it.
+	rootCaCert pulumi.StringInput
 }
 
 type clusterOutputs struct {
@@ -25,22 +32,66 @@ type clusterOutputs struct {
 	talosCaCert pulumi.Output
 }
 
-// Disables default CNI and kube-proxy for Cilium eBPF, and raises vm.max_map_count for OpenSearch in Artifact Keeper.
-const talosBasePatch = `{
-  "machine": {
-    "sysctls": {
-      "vm.max_map_count": "262144"
-    }
-  },
-  "cluster": {
-    "network": { "cni": { "name": "none" } },
-    "proxy": { "disabled": true }
-  }
-}`
+// Artifact Keeper remote repository per upstream registry, keyed by the registry containerd pulls from.
+var registryRemotes = map[string]string{
+	"docker.io":       "docker-remote",
+	"ghcr.io":         "ghcr-remote",
+	"quay.io":         "quay-remote",
+	"registry.k8s.io": "k8s-remote",
+}
+
+// machinePatch disables the default CNI and kube-proxy for Cilium eBPF, raises vm.max_map_count for
+// OpenSearch in Artifact Keeper, grants tuppr (`system-upgrade`) Talos API access for rolling upgrades,
+// and pulls images through Artifact Keeper; containerd falls back to the upstream registry while the
+// mirror is unreachable, so bootstrap works before Artifact Keeper exists.
+func machinePatch(artifactKeeperHost string) (string, error) {
+	mirrors := map[string]any{}
+	for registry, remote := range registryRemotes {
+		mirrors[registry] = map[string]any{
+			"endpoints":    []string{fmt.Sprintf("https://%s/v2/%s", artifactKeeperHost, remote)},
+			"overridePath": true,
+		}
+	}
+	patch, err := json.Marshal(map[string]any{
+		"machine": map[string]any{
+			"sysctls":    map[string]string{"vm.max_map_count": "262144"},
+			"registries": map[string]any{"mirrors": mirrors},
+			"features": map[string]any{
+				"kubernetesTalosAPIAccess": map[string]any{
+					"enabled":                     true,
+					"allowedRoles":                []string{"os:admin"},
+					"allowedKubernetesNamespaces": []string{"system-upgrade"},
+				},
+			},
+		},
+		"cluster": map[string]any{
+			"network": map[string]any{"cni": map[string]string{"name": "none"}},
+			"proxy":   map[string]bool{"disabled": true},
+		},
+	})
+	return string(patch), err
+}
+
+// trustedRootsPatch makes nodes trust the internal CA that serves Artifact Keeper's TLS.
+func trustedRootsPatch(caCert pulumi.StringInput) pulumi.StringOutput {
+	return caCert.ToStringOutput().ApplyT(func(pem string) string {
+		indented := "  " + strings.ReplaceAll(strings.TrimSpace(pem), "\n", "\n  ")
+		return "apiVersion: v1alpha1\nkind: TrustedRootsConfig\nname: homelab-internal-ca\ncertificates: |\n" + indented + "\n"
+	}).(pulumi.StringOutput)
+}
 
 func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, error) {
 	if len(cfg.controlPlaneIPs) == 0 {
 		return nil, fmt.Errorf("controlPlaneIps must contain at least one IP")
+	}
+
+	base, err := machinePatch(cfg.artifactKeeperHost)
+	if err != nil {
+		return nil, err
+	}
+	patches := pulumi.StringArray{pulumi.String(base)}
+	if cfg.rootCaCert != nil {
+		patches = append(patches, trustedRootsPatch(cfg.rootCaCert))
 	}
 
 	secrets, err := machine.NewSecrets(ctx, "talos-secrets", nil)
@@ -53,7 +104,7 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 		ClusterEndpoint: pulumi.String(cfg.clusterEndpoint),
 		MachineType:     pulumi.String("controlplane"),
 		MachineSecrets:  secrets.MachineSecrets,
-		ConfigPatches:   pulumi.ToStringArray([]string{talosBasePatch}),
+		ConfigPatches:   patches,
 	})
 
 	workerConfig := machine.GetConfigurationOutput(ctx, machine.GetConfigurationOutputArgs{
@@ -61,7 +112,7 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 		ClusterEndpoint: pulumi.String(cfg.clusterEndpoint),
 		MachineType:     pulumi.String("worker"),
 		MachineSecrets:  secrets.MachineSecrets,
-		ConfigPatches:   pulumi.ToStringArray([]string{talosBasePatch}),
+		ConfigPatches:   patches,
 	})
 
 	cpApplies := make([]pulumi.Resource, 0, len(cfg.controlPlaneIPs))
@@ -138,6 +189,47 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 		return nil, err
 	}
 
+	// LAN addresses for LoadBalancer Services (the Cilium Gateway); announced over L2 by `gitops`.
+	if _, err := apiextensions.NewCustomResource(ctx, "lan-pool", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("cilium.io/v2"),
+		Kind:       pulumi.String("CiliumLoadBalancerIPPool"),
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("lan")},
+		OtherFields: kubernetes.UntypedArgs{
+			"spec": pulumi.Map{"blocks": pulumi.MapArray{pulumi.Map{"cidr": pulumi.String(cfg.loadBalancerCIDR)}}},
+		},
+	}, pulumi.Provider(k8sProvider), pulumi.DependsOn([]pulumi.Resource{cilium})); err != nil {
+		return nil, err
+	}
+
+	// OpenBao auto-unseals from this static key: it cannot keep its own unseal key, so it lives in
+	// Pulumi state and Talos' secretbox-encrypted etcd.
+	unsealKey, err := random.NewRandomBytes(ctx, "openbao-unseal-key", &random.RandomBytesArgs{Length: pulumi.Int(32)})
+	if err != nil {
+		return nil, err
+	}
+	openbaoNs, err := apiextensions.NewCustomResource(ctx, "openbao", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("v1"),
+		Kind:       pulumi.String("Namespace"),
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("openbao")},
+	}, pulumi.Provider(k8sProvider), pulumi.DependsOn([]pulumi.Resource{cilium}))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := apiextensions.NewCustomResource(ctx, "openbao-unseal-key", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("v1"),
+		Kind:       pulumi.String("Secret"),
+		Metadata: &metav1.ObjectMetaArgs{
+			Name:      pulumi.String("openbao-unseal-key"),
+			Namespace: pulumi.String("openbao"),
+		},
+		OtherFields: kubernetes.UntypedArgs{
+			"type": pulumi.String("Opaque"),
+			"data": pulumi.Map{"key": unsealKey.Base64},
+		},
+	}, pulumi.Provider(k8sProvider), pulumi.DependsOn([]pulumi.Resource{openbaoNs})); err != nil {
+		return nil, err
+	}
+
 	// Untyped: the typed core/v1 package is 5 MB of generated Go for this single Namespace.
 	argocdNs, err := apiextensions.NewCustomResource(ctx, "argocd", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("v1"),
@@ -169,6 +261,7 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 		return nil, err
 	}
 
+	// Sole owner of the root Application: `gitops` never declares it, so the two never fight over it.
 	if _, err := apiextensions.NewCustomResource(ctx, "homelab-root-app", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("argoproj.io/v1alpha1"),
 		Kind:       pulumi.String("Application"),

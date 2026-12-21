@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"sync"
 	"testing"
 
@@ -31,6 +32,8 @@ func (m *unitMocks) NewResource(args pulumi.MockResourceArgs) (string, resource.
 		outs["kubeconfigRaw"] = resource.NewStringProperty("apiVersion: v1\nkind: Config\n")
 	case "vault:pkisecret/secretBackendRootCert:SecretBackendRootCert":
 		outs["certificate"] = resource.NewStringProperty("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+	case "random:index/randomBytes:RandomBytes":
+		outs["base64"] = resource.NewStringProperty("dGVzdA==")
 	case "zitadel:index/applicationOidc:ApplicationOidc":
 		outs["clientId"] = resource.NewStringProperty("cid-" + args.Name)
 		outs["clientSecret"] = resource.NewStringProperty("csec-" + args.Name)
@@ -51,11 +54,14 @@ func TestStackModules(t *testing.T) {
 	mocks := &unitMocks{}
 	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 		if _, err := deployCluster(ctx, clusterInputs{
-			clusterName:     "homelab",
-			clusterEndpoint: "https://10.0.0.10:6443",
-			controlPlaneIPs: []string{"10.0.0.10"},
-			workerIPs:       []string{"10.0.0.11"},
-			gitopsRepoURL:   "https://github.com/superjugger88/gitops.git",
+			clusterName:        "homelab",
+			clusterEndpoint:    "https://10.0.0.10:6443",
+			controlPlaneIPs:    []string{"10.0.0.10"},
+			workerIPs:          []string{"10.0.0.11"},
+			gitopsRepoURL:      "https://github.com/superjugger88/gitops.git",
+			loadBalancerCIDR:   "10.0.0.240/28",
+			artifactKeeperHost: "artifacts.homelab.internal",
+			rootCaCert:         pulumi.String("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"),
 		}); err != nil {
 			return err
 		}
@@ -66,6 +72,7 @@ func TestStackModules(t *testing.T) {
 			kubernetesHost:   "https://kubernetes.default.svc",
 			kubernetesCaCert: pulumi.String("ca"),
 			internalDomain:   "homelab.internal",
+			saltMasterCIDRs:  []string{"10.0.0.5/32"},
 		})
 		if err != nil {
 			return err
@@ -98,6 +105,32 @@ func TestStackModules(t *testing.T) {
 	}
 	if len(mocks.created) < 40 {
 		t.Fatalf("expected >= 40 synthesized resources across cluster/openbao/sso/github, got %d", len(mocks.created))
+	}
+}
+
+// containerd only reaches Artifact Keeper's path-based remotes when the endpoint carries `/v2/<remote>`
+// and overridePath stops it from appending another `/v2`.
+func TestMachinePatchMirrorsThroughArtifactKeeper(t *testing.T) {
+	raw, err := machinePatch("artifacts.homelab.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patch struct {
+		Machine struct {
+			Registries struct {
+				Mirrors map[string]struct {
+					Endpoints    []string `json:"endpoints"`
+					OverridePath bool     `json:"overridePath"`
+				} `json:"mirrors"`
+			} `json:"registries"`
+		} `json:"machine"`
+	}
+	if err := json.Unmarshal([]byte(raw), &patch); err != nil {
+		t.Fatal(err)
+	}
+	m := patch.Machine.Registries.Mirrors["docker.io"]
+	if len(m.Endpoints) != 1 || m.Endpoints[0] != "https://artifacts.homelab.internal/v2/docker-remote" || !m.OverridePath {
+		t.Fatalf("docker.io mirror = %+v", m)
 	}
 }
 

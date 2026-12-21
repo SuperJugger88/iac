@@ -7,13 +7,25 @@ or OpenBao's auth/PKI APIs without leaking generated client secrets. Pulumi owns
 hands everything else to `gitops`:
 
 1. **Cluster bootstrap (`enableCluster=true`, [`cluster.go`](cluster.go)):** Talos Linux machine secrets,
-   controlplane/worker configs (Cilium CNI-less, `vm.max_map_count=262144`), etcd bootstrap, initial Cilium +
-   Argo CD (with ApplicationSet progressive syncs enabled), and the root `homelab` `Application` pointing at `gitops/appsets`.
+   controlplane/worker configs (Cilium CNI-less, `vm.max_map_count=262144`, image pulls through Artifact Keeper
+   remotes `docker-remote`/`ghcr-remote`/`quay-remote`/`k8s-remote` with upstream fallback, Talos API access for
+   tuppr upgrades, and the internal root CA once the platform stage exists), etcd bootstrap, initial Cilium with the
+   `loadBalancerCidr` IP pool, the OpenBao static auto-unseal key, Argo CD (ApplicationSet progressive syncs), and
+   the root `homelab` `Application` pointing at `gitops/appsets` — owned only here, never declared in `gitops`.
 2. **Identity & Secrets (`enablePlatform=true`, [`openbao.go`](openbao.go), [`sso.go`](sso.go)):**
-   OpenBao KV-v2, internal PKI CA, Kubernetes auth for ESO/cert-manager, and Zitadel OIDC + SAML v2 clients
-   (Argo CD, Grafana, Backstage, Artifact Keeper, OpenBao, Kargo PKCE) written straight into OpenBao `secret/sso/*`.
+   OpenBao KV-v2, internal PKI CA, Kubernetes auth for ESO/cert-manager/Raft snapshots, the DNS TSIG key
+   (`secret/dns/rfc2136`, shared by ExternalDNS and Knot in `provision`), the `salt-master` AppRole bound to
+   `saltMasterCidrs`, and Zitadel OIDC + SAML v2 clients (Argo CD, Grafana, Backstage, Artifact Keeper, OpenBao,
+   Kargo PKCE) written straight into OpenBao `secret/sso/*`. Configured before the cluster resources, so a run
+   with both stages enabled adds the root CA to the Talos nodes' trusted roots.
 3. **GitHub CI wiring (`enableGitHub=true`, [`github.go`](github.go)):** sets `DAGGER_ENGINE` (in-cluster
    Dagger for self-hosted ARC runners) and Artifact Keeper proxy variables across the homelab repositories.
+
+## Manual inputs
+
+Seed once in OpenBao KV `secret/`: `storage/rustfs` (`RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`),
+`database/platform-pg`, `zitadel/bootstrap`, `ci/arc-github-app`, `ci/renovate`, `observability/robusta`,
+`backstage/runtime`, `artifact-keeper/runtime`. Artifact Keeper needs the remote repositories named above.
 
 ## Verify
 

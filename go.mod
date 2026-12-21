@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/pulumi/pulumi-github/sdk/v6 v6.15.1
 	github.com/pulumi/pulumi-kubernetes/sdk/v4 v4.35.2
+	github.com/pulumi/pulumi-random/sdk/v4 v4.21.6
 	github.com/pulumi/pulumi-vault/sdk/v7 v7.14.1
 	github.com/pulumi/pulumi/sdk/v3 v3.282.0
 	github.com/pulumiverse/pulumi-talos/sdk v0.8.1

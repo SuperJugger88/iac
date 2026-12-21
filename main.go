@@ -12,6 +12,31 @@ func main() {
 		if internalDomain == "" {
 			internalDomain = "homelab.internal"
 		}
+		artifactKeeperHost := cfg.Get("artifactKeeperHost")
+		if artifactKeeperHost == "" {
+			artifactKeeperHost = "artifacts." + internalDomain
+		}
+
+		// 2a. OpenBao auth/PKI/KV (`homelab-iac:enablePlatform=true`, after Argo CD brings it up).
+		// Configured before the cluster so its root CA reaches the Talos nodes' trusted roots.
+		var bao *openBaoOutputs
+		if cfg.GetBool("enablePlatform") {
+			var saltMasterCIDRs []string
+			cfg.RequireObject("saltMasterCidrs", &saltMasterCIDRs)
+			var err error
+			bao, err = configureOpenBao(ctx, openBaoInputs{
+				address:          cfg.Require("openbaoAddress"),
+				token:            cfg.RequireSecret("openbaoToken"),
+				kubernetesHost:   cfg.Require("kubernetesHost"),
+				kubernetesCaCert: cfg.RequireSecret("kubernetesCaCert"),
+				internalDomain:   internalDomain,
+				saltMasterCIDRs:  saltMasterCIDRs,
+			})
+			if err != nil {
+				return err
+			}
+			ctx.Export("rootCaCert", bao.rootCaCert)
+		}
 
 		// 1. Talos cluster + Cilium + Argo CD bootstrap (`homelab-iac:enableCluster=true`).
 		if cfg.GetBool("enableCluster") {
@@ -27,13 +52,19 @@ func main() {
 			cfg.RequireObject("controlPlaneIps", &cpIPs)
 			_ = cfg.TryObject("workerIps", &workerIPs)
 
-			out, err := deployCluster(ctx, clusterInputs{
-				clusterName:     clusterName,
-				clusterEndpoint: cfg.Require("clusterEndpoint"),
-				controlPlaneIPs: cpIPs,
-				workerIPs:       workerIPs,
-				gitopsRepoURL:   gitopsRepoURL,
-			})
+			inputs := clusterInputs{
+				clusterName:        clusterName,
+				clusterEndpoint:    cfg.Require("clusterEndpoint"),
+				controlPlaneIPs:    cpIPs,
+				workerIPs:          workerIPs,
+				gitopsRepoURL:      gitopsRepoURL,
+				loadBalancerCIDR:   cfg.Require("loadBalancerCidr"),
+				artifactKeeperHost: artifactKeeperHost,
+			}
+			if bao != nil {
+				inputs.rootCaCert = bao.rootCaCert
+			}
+			out, err := deployCluster(ctx, inputs)
 			if err != nil {
 				return err
 			}
@@ -41,19 +72,8 @@ func main() {
 			ctx.Export("talosCaCert", out.talosCaCert)
 		}
 
-		// 2. OpenBao + Zitadel OIDC/SAML SSO (`homelab-iac:enablePlatform=true`, after Argo CD brings them up).
-		if cfg.GetBool("enablePlatform") {
-			bao, err := configureOpenBao(ctx, openBaoInputs{
-				address:          cfg.Require("openbaoAddress"),
-				token:            cfg.RequireSecret("openbaoToken"),
-				kubernetesHost:   cfg.Require("kubernetesHost"),
-				kubernetesCaCert: cfg.RequireSecret("kubernetesCaCert"),
-				internalDomain:   internalDomain,
-			})
-			if err != nil {
-				return err
-			}
-
+		// 2b. Zitadel OIDC/SAML SSO, client secrets written into OpenBao.
+		if bao != nil {
 			zitadelDomain := cfg.Get("zitadelDomain")
 			if zitadelDomain == "" {
 				zitadelDomain = "auth." + internalDomain
@@ -74,7 +94,6 @@ func main() {
 			if err != nil {
 				return err
 			}
-			ctx.Export("rootCaCert", bao.rootCaCert)
 			ctx.Export("kargoClientId", sso.kargoClientID)
 		}
 
@@ -91,10 +110,6 @@ func main() {
 			daggerEngine := cfg.Get("daggerEngine")
 			if daggerEngine == "" {
 				daggerEngine = "tcp://dagger-engine.dagger.svc.cluster.local:1234"
-			}
-			artifactKeeperHost := cfg.Get("artifactKeeperHost")
-			if artifactKeeperHost == "" {
-				artifactKeeperHost = "artifacts." + internalDomain
 			}
 			if err := configureGitHubCI(ctx, githubInputs{
 				owner:              owner,

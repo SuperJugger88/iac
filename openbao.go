@@ -1,8 +1,11 @@
 package main
 
 import (
+	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault"
+	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/approle"
 	vaultk8s "github.com/pulumi/pulumi-vault/sdk/v7/go/vault/kubernetes"
+	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/kv"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/pkisecret"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
@@ -13,6 +16,7 @@ type openBaoInputs struct {
 	kubernetesHost   string
 	kubernetesCaCert pulumi.StringInput
 	internalDomain   string
+	saltMasterCIDRs  []string
 }
 
 type openBaoOutputs struct {
@@ -30,7 +34,7 @@ func configureOpenBao(ctx *pulumi.Context, cfg openBaoInputs) (*openBaoOutputs, 
 		return nil, err
 	}
 
-	kv, err := vault.NewMount(ctx, "secret-kv", &vault.MountArgs{
+	kvMount, err := vault.NewMount(ctx, "secret-kv", &vault.MountArgs{
 		Path:    pulumi.String("secret"),
 		Type:    pulumi.String("kv"),
 		Options: pulumi.StringMap{"version": pulumi.String("2")},
@@ -124,9 +128,69 @@ path "secret/metadata/*" { capabilities = ["read", "list"] }`),
 		return nil, err
 	}
 
+	snapshotPolicy, err := vault.NewPolicy(ctx, "openbao-snapshot", &vault.PolicyArgs{
+		Name:   pulumi.String("openbao-snapshot"),
+		Policy: pulumi.String(`path "sys/storage/raft/snapshot" { capabilities = ["read"] }`),
+	}, pulumi.Provider(provider))
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := vaultk8s.NewAuthBackendRole(ctx, "openbao-snapshot-k8s-role", &vaultk8s.AuthBackendRoleArgs{
+		Backend:                       k8sAuth.Path,
+		RoleName:                      pulumi.String("openbao-snapshot"),
+		BoundServiceAccountNames:      pulumi.ToStringArray([]string{"openbao-snapshot"}),
+		BoundServiceAccountNamespaces: pulumi.ToStringArray([]string{"openbao"}),
+		TokenPolicies:                 pulumi.StringArray{snapshotPolicy.Name},
+		TokenTtl:                      pulumi.Int(600),
+	}, pulumi.Provider(provider)); err != nil {
+		return nil, err
+	}
+
+	// One TSIG key shared by ExternalDNS (in cluster) and Knot DNS (`provision`, read through Salt pillar).
+	tsig, err := random.NewRandomBytes(ctx, "dns-tsig", &random.RandomBytesArgs{Length: pulumi.Int(32)})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := kv.NewSecretV2(ctx, "dns-rfc2136", &kv.SecretV2Args{
+		Mount:    kvMount.Path,
+		Name:     pulumi.String("dns/rfc2136"),
+		DataJson: pulumi.JSONMarshal(pulumi.StringMap{"tsig_secret": tsig.Base64}),
+	}, pulumi.Provider(provider)); err != nil {
+		return nil, err
+	}
+
+	saltPolicy, err := vault.NewPolicy(ctx, "salt-master", &vault.PolicyArgs{
+		Name:   pulumi.String("salt-master"),
+		Policy: pulumi.String(`path "secret/data/dns/*" { capabilities = ["read"] }`),
+	}, pulumi.Provider(provider))
+	if err != nil {
+		return nil, err
+	}
+	appRoleAuth, err := vault.NewAuthBackend(ctx, "approle-auth", &vault.AuthBackendArgs{
+		Type: pulumi.String("approle"),
+		Path: pulumi.String("approle"),
+	}, pulumi.Provider(provider))
+	if err != nil {
+		return nil, err
+	}
+	// Fixed role ID and no secret ID: the master's address is the credential, so provision commits no secret.
+	if _, err := approle.NewAuthBackendRole(ctx, "salt-master-approle", &approle.AuthBackendRoleArgs{
+		Backend:            appRoleAuth.Path,
+		RoleName:           pulumi.String("salt-master"),
+		RoleId:             pulumi.String("salt-master"),
+		BindSecretId:       pulumi.Bool(false),
+		SecretIdBoundCidrs: pulumi.ToStringArray(cfg.saltMasterCIDRs),
+		TokenBoundCidrs:    pulumi.ToStringArray(cfg.saltMasterCIDRs),
+		TokenPolicies:      pulumi.StringArray{saltPolicy.Name},
+		TokenTtl:           pulumi.Int(600),
+	}, pulumi.Provider(provider)); err != nil {
+		return nil, err
+	}
+
 	return &openBaoOutputs{
 		provider:   provider,
-		kvPath:     kv.Path,
+		kvPath:     kvMount.Path,
 		rootCaCert: rootCert.Certificate,
 	}, nil
 }
