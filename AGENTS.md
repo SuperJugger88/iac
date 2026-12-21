@@ -11,7 +11,12 @@ Foundation and stateful API configuration with **Pulumi** (Go):
 - `openbao.go` — OpenBao KV-v2, PKI internal CA, Kubernetes auth roles (External Secrets, cert-manager, Raft snapshots),
   DNS TSIG key (`secret/dns/rfc2136`), the Salt master AppRole, and the Cosign transit key with its GitHub OIDC
   (JWT) sign-only role.
-- `sso.go` — Zitadel project, OIDC & SAML v2 clients; writes generated client secrets straight into OpenBao KV.
+- `sso.go` — Zitadel project, roles, the `groupsClaim` Action, OIDC & SAML v2 clients; writes generated client
+  secrets straight into OpenBao KV.
+- `artifactkeeper.go` — Artifact Keeper projects, remote/hosted/virtual repositories, Zitadel SSO groups, GitHub
+  Actions OIDC mappings, token policy. Every proxy cache is declared here, never clicked in the UI.
+- `sdks/` — generated Pulumi SDK of the Artifact Keeper Terraform provider (`packages` in `Pulumi.yaml`): regenerate
+  with `pulumi package add`, never edit by hand.
 - `github.go` — GitHub Actions variables (`DAGGER_ENGINE`, Artifact Keeper package and Trivy DB proxies, OpenBao
   signing key and JWT role). Never put signing keys into GitHub secrets: CI signs through OpenBao transit.
 - Verify before committing: `dagger check --env ci` (runs `go`, `golangci-lint`, `staticcheck`, Trivy, zizmor).

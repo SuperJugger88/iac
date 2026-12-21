@@ -23,8 +23,17 @@ hands everything else to `gitops`:
    `saltMasterCidrs`, and Zitadel OIDC + SAML v2 clients (Argo CD, Grafana, Backstage, Artifact Keeper, OpenBao,
    Kargo PKCE) written straight into OpenBao `secret/sso/*`. Configured before the cluster resources, so a run
    with both stages enabled adds the root CA to the Talos nodes' trusted roots.
+2c. **Artifact Keeper (`enableArtifactKeeper=true`, [`artifactkeeper.go`](artifactkeeper.go)):** through the
+   [Terraform provider](https://github.com/nicola-preda/terraform-provider-artifact-keeper) bridged into `sdks/`
+   (`pulumi package add terraform-provider registry.terraform.io/nicola-preda/artifact-keeper <version>`
+   regenerates it): public read-only pull-through caches in project `mirrors` (container registries under the
+   keys the Talos mirrors use, Go, npm, PyPI, Cargo, Maven, NuGet, RubyGems, Hex, Composer, CRAN, conda-forge,
+   Alpine, Debian, Hugging Face), protected hosted repositories in project `platform` with one virtual URL per
+   ecosystem (`npm`, `pypi`, `maven`, `cargo`: internal first, npm hosted names isolated), Zitadel SSO (role
+   `platform-admins` → administrators, `developers` → read/write on hosted repositories, through the `groupsClaim`
+   Action in `sso.go`), GitHub Actions OIDC (default branch and tags → group `ci-publishers`), and expiring tokens.
 3. **GitHub CI wiring (`enableGitHub=true`, [`github.go`](github.go)):** sets `DAGGER_ENGINE` (in-cluster
-   Dagger for self-hosted ARC runners), Artifact Keeper proxy variables (packages, Trivy DBs and checks bundle
+   Dagger for self-hosted ARC runners), Artifact Keeper proxy variables (packages, the `alpine-remote` apk mirror, Trivy DBs and checks bundle
    through `ghcr-remote`) and the OpenBao signing variables (`COSIGN_SIGNING_KEY`, `OPENBAO_ADDR`,
    `OPENBAO_JWT_ROLE`) across the homelab repositories: no signing secret lives in GitHub.
 
@@ -34,14 +43,18 @@ Cluster stage: `sealAddress` (`https://<seal-host-ip>:8200`; an IP, since Knot D
 `sealToken` (secret, an admin token of the seal OpenBao), `sealCaCertFile` (copy of the seal host's
 `/etc/openbao/tls/tls.crt`; copy it again whenever Salt reissues that certificate).
 
-Image signing: after the platform stage, Kyverno must trust the transit key. Put
-`pulumi stack output cosignPublicKey` into `key.data` of `gitops/policies/verify-image-signatures.yaml`
-(and its test). The key is protected: rotating it (`bao write -f transit/keys/homelab-cosign/rotate`) changes
-the exported public key, so update the policy before the next release.
+Image signing: a run with both stages enabled writes the transit key's public half (`cosignPublicKey`) into
+the ConfigMap `kyverno/homelab-cosign`, which `gitops/policies/verify-image-signatures.yaml` reads; until then
+that policy admits no `ghcr.io/superjugger88/*` image. The key is protected: after rotating it
+(`bao write -f transit/keys/homelab-cosign/rotate`), run `pulumi up` before the next release.
 
 Seed once in OpenBao KV `secret/`: `storage/rustfs` (`RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`),
 `database/platform-pg`, `zitadel/bootstrap`, `ci/arc-github-app`, `ci/renovate`, `observability/robusta`,
-`backstage/runtime`, `artifact-keeper/runtime`. Artifact Keeper needs the remote repositories named above.
+`backstage/runtime`, `artifact-keeper/runtime`.
+
+Artifact Keeper stage: `artifactKeeperToken` (secret, an admin API token from the first admin login). The
+provider verifies TLS against the system trust store, so the host running `pulumi up` must trust the internal
+root CA (`rootCaCert` output).
 
 ## Verify
 

@@ -36,9 +36,11 @@ func configureGitHubCI(ctx *pulumi.Context, cfg githubInputs) error {
 		// Trivy pulls its DBs as OCI artifacts from ghcr.io, proxied by the same remote as images.
 		ghcr := fmt.Sprintf("%s/%s/aquasecurity", cfg.artifactKeeperHost, registryRemotes["ghcr.io"])
 		vars = append(vars,
-			kvPair{name: "GOPROXY", value: fmt.Sprintf("https://%s/api/go/go-remote,direct", cfg.artifactKeeperHost)},
-			kvPair{name: "NPM_CONFIG_REGISTRY", value: fmt.Sprintf("https://%s/api/npm/npm-remote/", cfg.artifactKeeperHost)},
-			kvPair{name: "UV_DEFAULT_INDEX", value: fmt.Sprintf("https://%s/api/pypi/pypi-remote/simple", cfg.artifactKeeperHost)},
+			// No `direct` fallback: every module passes the proxy's scan gate, and CI stays air-gapped.
+			kvPair{name: "GOPROXY", value: fmt.Sprintf("https://%s/go/go-remote", cfg.artifactKeeperHost)},
+			kvPair{name: "NPM_CONFIG_REGISTRY", value: fmt.Sprintf("https://%s/npm/npm/", cfg.artifactKeeperHost)},
+			kvPair{name: "UV_DEFAULT_INDEX", value: fmt.Sprintf("https://%s/pypi/pypi/simple", cfg.artifactKeeperHost)},
+			kvPair{name: "ALPINE_MIRROR", value: fmt.Sprintf("https://%s/alpine/alpine-remote", cfg.artifactKeeperHost)},
 			kvPair{name: "TRIVY_DB_REPOSITORY", value: ghcr + "/trivy-db:2"},
 			kvPair{name: "TRIVY_JAVA_DB_REPOSITORY", value: ghcr + "/trivy-java-db:1"},
 			kvPair{name: "TRIVY_CHECKS_BUNDLE_REPOSITORY", value: ghcr + "/trivy-checks:2"},

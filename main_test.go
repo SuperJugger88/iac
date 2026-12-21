@@ -69,6 +69,7 @@ func TestStackModules(t *testing.T) {
 			artifactKeeperHost: "artifacts.homelab.internal",
 			seal:               sealInputs{address: "https://192.168.1.5:8200", token: pulumi.String("s.seal"), caCertFile: "/dev/null"},
 			rootCaCert:         pulumi.String("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"),
+			cosignPublicKey:    pulumi.String("-----BEGIN PUBLIC KEY-----\nv1\n-----END PUBLIC KEY-----"),
 		}); err != nil {
 			return err
 		}
@@ -86,7 +87,7 @@ func TestStackModules(t *testing.T) {
 			return err
 		}
 
-		if _, err := configureSSO(ctx, ssoInputs{
+		sso, err := configureSSO(ctx, ssoInputs{
 			zitadelDomain:         "auth.homelab.internal",
 			zitadelJwtProfileJSON: pulumi.String(`{"type":"application"}`),
 			orgID:                 "1",
@@ -97,6 +98,18 @@ func TestStackModules(t *testing.T) {
 			samlApps: []samlClientSpec{
 				{Name: "example-saml", EntityID: "https://sp.homelab.internal/metadata", AcsURL: "https://sp.homelab.internal/acs"},
 			},
+		})
+		if err != nil {
+			return err
+		}
+
+		if err := configureArtifactKeeper(ctx, artifactKeeperInputs{
+			host:             "artifacts.homelab.internal",
+			token:            pulumi.String("ak-token"),
+			zitadelDomain:    "auth.homelab.internal",
+			oidcClientID:     sso.artifactKeeperClientID,
+			oidcClientSecret: sso.artifactKeeperClientSecret,
+			githubOwner:      "SuperJugger88",
 		}); err != nil {
 			return err
 		}
@@ -114,6 +127,29 @@ func TestStackModules(t *testing.T) {
 	}
 	if len(mocks.created) < 40 {
 		t.Fatalf("expected >= 40 synthesized resources across cluster/openbao/sso/github, got %d", len(mocks.created))
+	}
+}
+
+// A Talos mirror or a virtual member naming a repository Artifact Keeper lacks answers 404 on every pull.
+func TestArtifactKeeperRepositoriesResolve(t *testing.T) {
+	formats := map[string]string{}
+	for _, r := range append(append([]repoSpec{}, remoteRepos...), localRepos...) {
+		if _, dup := formats[r.key]; dup {
+			t.Errorf("repository %q declared twice", r.key)
+		}
+		formats[r.key] = r.format
+	}
+	for registry, key := range registryRemotes {
+		if formats[key] != "docker" {
+			t.Errorf("Talos mirror %s -> %q: no docker remote with that key", registry, key)
+		}
+	}
+	for virtual, members := range virtualRepos {
+		for _, m := range members {
+			if formats[m] != virtual {
+				t.Errorf("virtual %q member %q: format %q, want %q", virtual, m, formats[m], virtual)
+			}
+		}
 	}
 }
 

@@ -83,6 +83,7 @@ func main() {
 			}
 			if bao != nil {
 				inputs.rootCaCert = bao.rootCaCert
+				inputs.cosignPublicKey = bao.cosignPublicKey
 			}
 			out, err := deployCluster(ctx, inputs)
 			if err != nil {
@@ -115,6 +116,21 @@ func main() {
 				return err
 			}
 			ctx.Export("kargoClientId", sso.kargoClientID)
+
+			// 2c. Artifact Keeper repositories, SSO, groups and CI OIDC (`homelab-iac:enableArtifactKeeper=true`,
+			// once Argo CD runs it).
+			if cfg.GetBool("enableArtifactKeeper") {
+				if err := configureArtifactKeeper(ctx, artifactKeeperInputs{
+					host:             artifactKeeperHost,
+					token:            cfg.RequireSecret("artifactKeeperToken"),
+					zitadelDomain:    zitadelDomain,
+					oidcClientID:     sso.artifactKeeperClientID,
+					oidcClientSecret: sso.artifactKeeperClientSecret,
+					githubOwner:      githubOwner,
+				}); err != nil {
+					return err
+				}
+			}
 		}
 
 		// 3. GitHub self-hosted CI & Artifact Keeper proxy variables (`homelab-iac:enableGitHub=true`).

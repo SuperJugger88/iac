@@ -25,6 +25,8 @@ type clusterInputs struct {
 	seal               sealInputs
 	// Internal root CA from OpenBao; nil until the platform stage has created it.
 	rootCaCert pulumi.StringInput
+	// PEM public half of the OpenBao transit signing key; nil until the platform stage has created it.
+	cosignPublicKey pulumi.StringInput
 }
 
 type clusterOutputs struct {
@@ -233,6 +235,25 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 	}
 	if err := sealService(ctx, cfg.seal.address, pulumi.Provider(k8sProvider), pulumi.DependsOn([]pulumi.Resource{openbaoNs})); err != nil {
 		return nil, err
+	}
+
+	// gitops policy `verify-image-signatures` reads the signing key from here, so a key rotation reaches
+	// Kyverno on the next `pulumi up`. The kyverno namespace exists by then: the platform stage needs
+	// OpenBao, which Argo CD syncs in the same wave as Kyverno.
+	if cfg.cosignPublicKey != nil {
+		if _, err := apiextensions.NewCustomResource(ctx, "homelab-cosign", &apiextensions.CustomResourceArgs{
+			ApiVersion: pulumi.String("v1"),
+			Kind:       pulumi.String("ConfigMap"),
+			Metadata: &metav1.ObjectMetaArgs{
+				Name:      pulumi.String("homelab-cosign"),
+				Namespace: pulumi.String("kyverno"),
+			},
+			OtherFields: kubernetes.UntypedArgs{
+				"data": pulumi.StringMap{"cosign.pub": cfg.cosignPublicKey},
+			},
+		}, pulumi.Provider(k8sProvider)); err != nil {
+			return nil, err
+		}
 	}
 
 	// Untyped: the typed core/v1 package is 5 MB of generated Go for this single Namespace.

@@ -1,3 +1,10 @@
 name: homelab-iac
 description: Talos cluster bootstrap, OpenBao auth/PKI/KV, Zitadel OIDC/SAML SSO, and GitHub CI wiring
 runtime: go
+packages:
+  artifact-keeper:
+    source: terraform-provider
+    version: 1.5.1
+    parameters:
+      - registry.terraform.io/nicola-preda/artifact-keeper
+      - 1.13.1
