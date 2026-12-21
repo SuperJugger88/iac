@@ -17,7 +17,9 @@ Foundation and stateful API configuration with **Pulumi** (Go):
   Actions OIDC mappings, token policy. Every proxy cache is declared here, never clicked in the UI; a new HTTP
   chart repository in `gitops/appsets/platform.yaml` needs its entry in `helmUpstreams`.
 - `storage.go` — RustFS users and bucket policies (one per S3 writer, plus Crossplane), keys into OpenBao KV.
-- `sdks/` — generated Pulumi SDKs of the Artifact Keeper and MinIO Terraform providers (`packages` in `Pulumi.yaml`):
+- `secrets.go` — every credential the platform generates itself, written to OpenBao KV; only third-party
+  credentials are seeded by hand.
+- `sdks/` — generated Pulumi SDKs of the Artifact Keeper and RustFS Terraform providers (`packages` in `Pulumi.yaml`):
   regenerate with `pulumi package add`, then `go mod tidy` inside the SDK; never edit by hand.
 - `github.go` — GitHub Actions variables (`DAGGER_ENGINE`, Artifact Keeper package and Trivy DB proxies, OpenBao
   signing key and JWT role). Never put signing keys into GitHub secrets: CI signs through OpenBao transit.

@@ -8,10 +8,15 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
+// runnerScaleSetName in gitops/values/arc-runners/values.yaml: every repository's scale set carries it.
+const arcRunnerLabel = "homelab-dagger"
+
 type githubInputs struct {
 	owner              string
 	repositories       []string
 	daggerEngine       string
+	// Runner label the jobs request (`runs-on`), the ARC scale set name in gitops.
+	runnerLabel        string
 	artifactKeeperHost string
 	// OpenBao as seen from the in-cluster Dagger engine; CI signs images through its transit engine.
 	openbaoAddress string
@@ -28,6 +33,7 @@ func configureGitHubCI(ctx *pulumi.Context, cfg githubInputs) error {
 	type kvPair struct{ name, value string }
 	vars := []kvPair{
 		{name: "DAGGER_ENGINE", value: cfg.daggerEngine},
+		{name: "DAGGER_RUNS_ON", value: fmt.Sprintf("%q", cfg.runnerLabel)},
 		{name: "COSIGN_SIGNING_KEY", value: "hashivault://" + cosignKeyName},
 		{name: "OPENBAO_ADDR", value: cfg.openbaoAddress},
 		{name: "OPENBAO_JWT_ROLE", value: "ci-cosign"},

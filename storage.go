@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
-	"github.com/pulumi/pulumi-terraform-provider/sdks/go/minio/v3/minio"
+	"github.com/pulumi/pulumi-terraform-provider/sdks/go/rustfs/rustfs"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/kv"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -13,11 +13,13 @@ import (
 type objectStorageInputs struct {
 	// RustFS S3 endpoint as host:port, served over TLS by the Cilium Gateway with the internal CA.
 	endpoint        string
+	rootAccessKey   pulumi.StringOutput
+	rootSecretKey   pulumi.StringOutput
 	openbaoProvider *vault.Provider
 	kvMountPath     pulumi.StringOutput
 }
 
-// One RustFS user per writer, each limited to its own bucket. The root keys in `storage/rustfs` stay with
+// One RustFS user per writer, each limited to its own bucket. The root keys (`storage/rustfs`) stay with
 // RustFS itself and this stage; every user's keys land in `storage/<user>` for its ExternalSecret.
 var bucketUsers = map[string]string{
 	"velero":           "velero",
@@ -26,64 +28,60 @@ var bucketUsers = map[string]string{
 	"artifact-keeper":  "artifact-keeper",
 }
 
+var allBuckets = pulumi.StringArray{pulumi.String("arn:aws:s3:::*")}
+
 // Crossplane creates and configures team buckets but never reads, writes or deletes their data,
 // and never deletes a bucket (RustFS accepts no wildcards inside action names).
-const crossplanePolicy = `{"Version":"2012-10-17","Statement":[` +
-	`{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::*"]},` +
-	`{"Effect":"Deny","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject","s3:DeleteBucket"],"Resource":["arn:aws:s3:::*"]}]}`
+var crossplaneStatements = rustfs.PolicyStatementArray{
+	rustfs.PolicyStatementArgs{Effect: pulumi.String("Allow"), Actions: pulumi.StringArray{pulumi.String("s3:*")}, Resources: allBuckets},
+	rustfs.PolicyStatementArgs{
+		Effect:    pulumi.String("Deny"),
+		Actions:   pulumi.ToStringArray([]string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:DeleteBucket"}),
+		Resources: allBuckets,
+	},
+}
 
-func bucketPolicy(bucket string) (string, error) {
-	b, err := json.Marshal(map[string]any{
-		"Version": "2012-10-17",
-		"Statement": []map[string]any{{
-			"Effect":   "Allow",
-			"Action":   []string{"s3:*"},
-			"Resource": []string{"arn:aws:s3:::" + bucket, "arn:aws:s3:::" + bucket + "/*"},
-		}},
-	})
-	return string(b), err
+func bucketStatements(bucket string) rustfs.PolicyStatementArray {
+	return rustfs.PolicyStatementArray{rustfs.PolicyStatementArgs{
+		Effect:    pulumi.String("Allow"),
+		Actions:   pulumi.StringArray{pulumi.String("s3:*")},
+		Resources: pulumi.ToStringArray([]string{"arn:aws:s3:::" + bucket, "arn:aws:s3:::" + bucket + "/*"}),
+	}}
 }
 
 func configureObjectStorage(ctx *pulumi.Context, cfg objectStorageInputs) error {
-	baoOpts := pulumi.Provider(cfg.openbaoProvider)
-	root := kv.LookupSecretV2Output(ctx, kv.LookupSecretV2OutputArgs{
-		Mount: cfg.kvMountPath,
-		Name:  pulumi.String("storage/rustfs"),
-	}, pulumi.Provider(cfg.openbaoProvider))
-	rootKey := func(k string) pulumi.StringOutput {
-		return pulumi.ToSecret(root.Data().MapIndex(pulumi.String(k))).(pulumi.StringOutput)
-	}
-	provider, err := minio.NewProvider(ctx, "rustfs", &minio.ProviderArgs{
-		MinioServer:   pulumi.String(cfg.endpoint),
-		MinioSsl:      pulumi.Bool(true),
-		MinioUser:     rootKey("RUSTFS_ACCESS_KEY"),
-		MinioPassword: rootKey("RUSTFS_SECRET_KEY"),
+	provider, err := rustfs.NewProvider(ctx, "rustfs", &rustfs.ProviderArgs{
+		Endpoint:  pulumi.String(cfg.endpoint),
+		Ssl:       pulumi.Bool(true),
+		AccessKey: cfg.rootAccessKey,
+		SecretKey: cfg.rootSecretKey,
 	})
 	if err != nil {
 		return err
 	}
 	opts := pulumi.Provider(provider)
 
-	policies := map[string]string{"crossplane": crossplanePolicy}
+	statements := map[string]rustfs.PolicyStatementArray{"crossplane": crossplaneStatements}
 	for user, bucket := range bucketUsers {
-		if policies[user], err = bucketPolicy(bucket); err != nil {
-			return err
-		}
+		statements[user] = bucketStatements(bucket)
 	}
-	for user, document := range policies {
+	for user, document := range statements {
 		secret, err := random.NewRandomPassword(ctx, "rustfs-"+user, &random.RandomPasswordArgs{Length: pulumi.Int(40), Special: pulumi.Bool(false)})
 		if err != nil {
 			return err
 		}
-		u, err := minio.NewIamUser(ctx, user, &minio.IamUserArgs{Name: pulumi.String(user), Secret: secret.Result}, opts)
+		u, err := rustfs.NewUser(ctx, user, &rustfs.UserArgs{AccessKey: pulumi.String(user), SecretKey: secret.Result}, opts)
 		if err != nil {
 			return err
 		}
-		p, err := minio.NewIamPolicy(ctx, user, &minio.IamPolicyArgs{Name: pulumi.String(user), Policy: pulumi.String(document)}, opts)
+		p, err := rustfs.NewPolicy(ctx, user, &rustfs.PolicyArgs{Name: pulumi.String(user), Statements: document}, opts)
 		if err != nil {
 			return err
 		}
-		if _, err := minio.NewIamUserPolicyAttachment(ctx, user, &minio.IamUserPolicyAttachmentArgs{UserName: u.Name, PolicyName: p.Name}, opts); err != nil {
+		if _, err := rustfs.NewUserPolicyAttachment(ctx, user, &rustfs.UserPolicyAttachmentArgs{
+			User:   pulumi.String(user),
+			Policy: pulumi.String(user),
+		}, opts, pulumi.DependsOn([]pulumi.Resource{u, p})); err != nil {
 			return err
 		}
 		payload := secret.Result.ApplyT(func(s string) (string, error) {
@@ -94,7 +92,7 @@ func configureObjectStorage(ctx *pulumi.Context, cfg objectStorageInputs) error 
 			Mount:    cfg.kvMountPath,
 			Name:     pulumi.String("storage/" + user),
 			DataJson: pulumi.ToSecret(payload).(pulumi.StringOutput),
-		}, baoOpts); err != nil {
+		}, pulumi.Provider(cfg.openbaoProvider)); err != nil {
 			return err
 		}
 	}

@@ -26,6 +26,7 @@ func main() {
 		// 2a. OpenBao auth/PKI/KV (`homelab-iac:enablePlatform=true`, after Argo CD brings it up).
 		// Configured before the cluster so its root CA reaches the Talos nodes' trusted roots.
 		var bao *openBaoOutputs
+		var generated *platformSecrets
 		if cfg.GetBool("enablePlatform") {
 			var saltMasterCIDRs []string
 			cfg.RequireObject("saltMasterCidrs", &saltMasterCIDRs)
@@ -44,6 +45,9 @@ func main() {
 			}
 			ctx.Export("rootCaCert", bao.rootCaCert)
 			ctx.Export("cosignPublicKey", bao.cosignPublicKey)
+			if generated, err = seedPlatformSecrets(ctx, bao); err != nil {
+				return err
+			}
 		}
 
 		// 1. Talos cluster + Cilium + Argo CD bootstrap (`homelab-iac:enableCluster=true`).
@@ -139,6 +143,8 @@ func main() {
 			if cfg.GetBool("enableObjectStorage") {
 				if err := configureObjectStorage(ctx, objectStorageInputs{
 					endpoint:        "s3." + internalDomain + ":443",
+					rootAccessKey:   generated.rustfsAccessKey,
+					rootSecretKey:   generated.rustfsSecretKey,
 					openbaoProvider: bao.provider,
 					kvMountPath:     bao.kvPath,
 				}); err != nil {
@@ -168,6 +174,7 @@ func main() {
 				owner:              githubOwner,
 				repositories:       repos,
 				daggerEngine:       daggerEngine,
+				runnerLabel:        arcRunnerLabel,
 				artifactKeeperHost: artifactKeeperHost,
 				openbaoAddress:     "http://openbao.openbao.svc.cluster.local:8200",
 			}); err != nil {

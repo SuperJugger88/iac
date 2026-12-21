@@ -1,0 +1,10 @@
+{
+  "resource": true,
+  "name": "terraform-provider",
+  "version": "1.5.1",
+  "parameterization": {
+    "name": "rustfs",
+    "version": "0.12.0",
+    "value": "eyJyZW1vdGUiOnsidXJsIjoicmVnaXN0cnkudGVycmFmb3JtLmlvL2NhYmVyZG8vcnVzdGZzIiwidmVyc2lvbiI6IjAuMTIuMCJ9fQ=="
+  }
+}

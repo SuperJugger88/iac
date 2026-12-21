@@ -117,8 +117,14 @@ func TestStackModules(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		generated, err := seedPlatformSecrets(ctx, bao)
+		if err != nil {
+			return err
+		}
 		if err := configureObjectStorage(ctx, objectStorageInputs{
 			endpoint:        "s3.homelab.internal:443",
+			rootAccessKey:   generated.rustfsAccessKey,
+			rootSecretKey:   generated.rustfsSecretKey,
 			openbaoProvider: bao.provider,
 			kvMountPath:     bao.kvPath,
 		}); err != nil {
@@ -132,6 +138,7 @@ func TestStackModules(t *testing.T) {
 			owner:              "SuperJugger88",
 			repositories:       []string{"ci-flow", "gitops", "iac", "provision"},
 			daggerEngine:       "tcp://dagger-engine.dagger.svc.cluster.local:1234",
+			runnerLabel:        arcRunnerLabel,
 			artifactKeeperHost: "artifacts.homelab.internal",
 			openbaoAddress:     "http://openbao.openbao.svc.cluster.local:8200",
 		})

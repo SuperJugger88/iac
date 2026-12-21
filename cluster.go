@@ -74,6 +74,9 @@ var registryRemotes = map[string]string{
 	"registry.k8s.io": "k8s-remote",
 	// Dagger engine image and its OCI Helm chart.
 	"registry.dagger.io": "dagger-remote",
+	// Base images of Dagger modules (gcr.io distroless, Chainguard wolfi), mirrored by the in-cluster engine.
+	"gcr.io":  "gcr-remote",
+	"cgr.dev": "cgr-remote",
 }
 
 // machinePatch disables the default CNI and kube-proxy for Cilium eBPF, raises vm.max_map_count for

@@ -35,13 +35,16 @@ hands everything else to `gitops`:
    and a Helm remote per HTTP chart repository of `gitops/appsets/platform.yaml` (`helmUpstreams`; OCI charts
    use the image remotes, including `dagger-remote`). Once the remotes exist, the Argo CD in-cluster Secret
    ([`cluster.go`](cluster.go), label `homelab.internal/artifact-keeper=ready`) switches every platform chart to them.
+2b. **Generated secrets (with the platform stage, [`secrets.go`](secrets.go)):** every credential nothing outside
+   the cluster issues (database passwords and DSNs, Zitadel masterkey, Artifact Keeper JWT and Dependency-Track
+   admin, Robusta signing key, RustFS root keys) is generated here and written to OpenBao KV for External Secrets.
 2d. **Object storage (`enableObjectStorage=true`, [`storage.go`](storage.go), once RustFS runs):** through the
-   bridged [MinIO provider](https://github.com/aminueza/terraform-provider-minio) (`sdks/minio`, RustFS speaks the
-   MinIO admin API), one RustFS user per S3 writer limited to its bucket (`velero`, `cnpg`, `openbao-snapshot`,
+   bridged [RustFS provider](https://registry.terraform.io/providers/caberdo/rustfs) (`sdks/rustfs`), one
+   RustFS user per S3 writer limited to its bucket (`velero`, `cnpg`, `openbao-snapshot`,
    `artifact-keeper`) and `crossplane` (bucket configuration only, no object access or bucket deletion); each
    user's keys go to OpenBao `secret/storage/<user>`, so the root keys reach only RustFS.
-3. **GitHub CI wiring (`enableGitHub=true`, [`github.go`](github.go)):** sets `DAGGER_ENGINE` (in-cluster
-   Dagger for self-hosted ARC runners), Artifact Keeper proxy variables (packages, the `alpine-remote` apk mirror, Trivy DBs and checks bundle
+3. **GitHub CI wiring (`enableGitHub=true`, [`github.go`](github.go)):** sets `DAGGER_ENGINE` and `DAGGER_RUNS_ON`
+   (the in-cluster Dagger engine, reached from the ARC scale sets `homelab-dagger` in `gitops`), Artifact Keeper proxy variables (packages, the `alpine-remote` apk mirror, Trivy DBs and checks bundle
    through `ghcr-remote`) and the OpenBao signing variables (`COSIGN_SIGNING_KEY`, `OPENBAO_ADDR`,
    `OPENBAO_JWT_ROLE`) across the homelab repositories: no signing secret lives in GitHub.
 
@@ -56,14 +59,28 @@ the ConfigMap `kyverno/homelab-cosign`, which `gitops/policies/verify-image-sign
 that policy admits no `ghcr.io/superjugger88/*` image. The key is protected: after rotating it
 (`bao write -f transit/keys/homelab-cosign/rotate`), run `pulumi up` before the next release.
 
-Seed once in OpenBao KV `secret/`: `storage/rustfs` (`RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`: the RustFS root
-keys, read by the object storage stage),
-`database/platform-pg`, `zitadel/bootstrap`, `ci/arc-github-app`, `ci/renovate`, `observability/robusta`,
-`backstage/runtime`, `artifact-keeper/runtime`.
+Seed once in OpenBao KV `secret/` only what third parties issue: `ci/arc-github-app` (GitHub App of the ARC
+runners), `ci/renovate` (Renovate token), `observability/slack` (`SLACK_API_KEY`, the bot token Robusta posts with).
 
 Artifact Keeper stage: `artifactKeeperToken` (secret, an admin API token from the first admin login). The
 provider verifies TLS against the system trust store, so the host running `pulumi up` must trust the internal
 root CA (`rootCaCert` output).
+
+## State
+
+The stack's state lives outside the cluster it builds, on the RustFS of a `provision` host with role `state`
+(bucket `pulumi-state`, keys in that host's `/etc/rustfs/credentials`, self-signed certificate
+`/etc/rustfs/tls/rustfs_cert.pem`); secrets inside it are encrypted by the transit key `homelab-pulumi` on the
+seal OpenBao, which `seal.go` creates and protects.
+
+```sh
+export AWS_ACCESS_KEY_ID=pulumi AWS_SECRET_ACCESS_KEY=<from the state host> AWS_CA_BUNDLE=<copy of rustfs_cert.pem>
+pulumi login 's3://pulumi-state?endpoint=https://<state-host>:9000&s3ForcePathStyle=true&region=us-east-1'
+# First run only: no transit key exists yet, so start with a passphrase and switch once the seal stage ran.
+pulumi stack init homelab --secrets-provider passphrase
+export VAULT_ADDR=<sealAddress> VAULT_TOKEN=<seal admin token> VAULT_CACERT=<sealCaCertFile>
+pulumi stack change-secrets-provider hashivault://homelab-pulumi
+```
 
 ## Verify
 

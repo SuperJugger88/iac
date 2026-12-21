@@ -8,9 +8,9 @@ packages:
     parameters:
       - registry.terraform.io/nicola-preda/artifact-keeper
       - 1.13.1
-  minio:
+  rustfs:
     source: terraform-provider
     version: 1.5.1
     parameters:
-      - registry.terraform.io/aminueza/minio
-      - 3.49.0
+      - registry.terraform.io/caberdo/rustfs
+      - 0.12.0
