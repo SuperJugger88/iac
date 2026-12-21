@@ -9,7 +9,6 @@ import (
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
 	helmv4 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/helm/v4"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
-	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumiverse/pulumi-talos/sdk/go/talos/cluster"
 	"github.com/pulumiverse/pulumi-talos/sdk/go/talos/machine"
@@ -23,6 +22,7 @@ type clusterInputs struct {
 	gitopsRepoURL      string
 	loadBalancerCIDR   string
 	artifactKeeperHost string
+	seal               sealInputs
 	// Internal root CA from OpenBao; nil until the platform stage has created it.
 	rootCaCert pulumi.StringInput
 }
@@ -201,12 +201,6 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 		return nil, err
 	}
 
-	// OpenBao auto-unseals from this static key: it cannot keep its own unseal key, so it lives in
-	// Pulumi state and Talos' secretbox-encrypted etcd.
-	unsealKey, err := random.NewRandomBytes(ctx, "openbao-unseal-key", &random.RandomBytesArgs{Length: pulumi.Int(32)})
-	if err != nil {
-		return nil, err
-	}
 	openbaoNs, err := apiextensions.NewCustomResource(ctx, "openbao", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("v1"),
 		Kind:       pulumi.String("Namespace"),
@@ -215,16 +209,24 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 	if err != nil {
 		return nil, err
 	}
-	if _, err := apiextensions.NewCustomResource(ctx, "openbao-unseal-key", &apiextensions.CustomResourceArgs{
+	sealToken, err := configureAutoUnseal(ctx, cfg.seal)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := apiextensions.NewCustomResource(ctx, "openbao-seal", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("v1"),
 		Kind:       pulumi.String("Secret"),
 		Metadata: &metav1.ObjectMetaArgs{
-			Name:      pulumi.String("openbao-unseal-key"),
+			Name:      pulumi.String("openbao-seal"),
 			Namespace: pulumi.String("openbao"),
 		},
 		OtherFields: kubernetes.UntypedArgs{
-			"type": pulumi.String("Opaque"),
-			"data": pulumi.Map{"key": unsealKey.Base64},
+			"type":       pulumi.String("Opaque"),
+			"stringData": pulumi.Map{
+				"token":    sealToken,
+				"ca.crt":   pulumi.String(cfg.seal.caCert),
+				"seal.hcl": pulumi.String(sealStanza(cfg.seal.address)),
+			},
 		},
 	}, pulumi.Provider(k8sProvider), pulumi.DependsOn([]pulumi.Resource{openbaoNs})); err != nil {
 		return nil, err

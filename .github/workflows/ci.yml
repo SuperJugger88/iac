@@ -16,7 +16,7 @@ jobs:
   dagger:
     # Skipped until the repository variable DAGGER_ENGINE points at an engine (`-` is the placeholder).
     if: vars.DAGGER_ENGINE != '' && vars.DAGGER_ENGINE != '-'
-    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@397b262e26c0bf3ddd4401872c025fce8d511e61 # v2.1.1
+    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@49d8beb0100ed1b72fdfdd2f2168994814442336 # v2.2.0
     with:
       engine: ${{ vars.DAGGER_ENGINE }}
     # The called workflow's publish job declares these; GitHub requires them even when publish is off.

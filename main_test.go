@@ -34,6 +34,8 @@ func (m *unitMocks) NewResource(args pulumi.MockResourceArgs) (string, resource.
 		outs["certificate"] = resource.NewStringProperty("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
 	case "random:index/randomBytes:RandomBytes":
 		outs["base64"] = resource.NewStringProperty("dGVzdA==")
+	case "vault:index/token:Token":
+		outs["clientToken"] = resource.NewStringProperty("s.autounseal")
 	case "zitadel:index/applicationOidc:ApplicationOidc":
 		outs["clientId"] = resource.NewStringProperty("cid-" + args.Name)
 		outs["clientSecret"] = resource.NewStringProperty("csec-" + args.Name)
@@ -61,6 +63,7 @@ func TestStackModules(t *testing.T) {
 			gitopsRepoURL:      "https://github.com/superjugger88/gitops.git",
 			loadBalancerCIDR:   "10.0.0.240/28",
 			artifactKeeperHost: "artifacts.homelab.internal",
+			seal:               sealInputs{address: "https://seal.homelab.internal:8200", token: pulumi.String("s.seal"), caCertFile: "/dev/null"},
 			rootCaCert:         pulumi.String("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"),
 		}); err != nil {
 			return err
@@ -98,6 +101,8 @@ func TestStackModules(t *testing.T) {
 			repositories:       []string{"ci-flow", "gitops", "iac", "provision"},
 			daggerEngine:       "tcp://dagger-engine.dagger.svc.cluster.local:1234",
 			artifactKeeperHost: "artifacts.homelab.internal",
+			cosignKey:          pulumi.String("key"),
+			cosignPassword:     pulumi.String("pw"),
 		})
 	}, pulumi.WithMocks("homelab-iac", "test", mocks))
 	if err != nil {

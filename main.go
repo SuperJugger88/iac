@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 )
@@ -52,6 +54,12 @@ func main() {
 			cfg.RequireObject("controlPlaneIps", &cpIPs)
 			_ = cfg.TryObject("workerIps", &workerIPs)
 
+			sealCaCertFile := cfg.Require("sealCaCertFile")
+			sealCaCert, err := os.ReadFile(sealCaCertFile)
+			if err != nil {
+				return err
+			}
+
 			inputs := clusterInputs{
 				clusterName:        clusterName,
 				clusterEndpoint:    cfg.Require("clusterEndpoint"),
@@ -60,6 +68,12 @@ func main() {
 				gitopsRepoURL:      gitopsRepoURL,
 				loadBalancerCIDR:   cfg.Require("loadBalancerCidr"),
 				artifactKeeperHost: artifactKeeperHost,
+				seal: sealInputs{
+					address:    cfg.Require("sealAddress"),
+					token:      cfg.RequireSecret("sealToken"),
+					caCertFile: sealCaCertFile,
+					caCert:     string(sealCaCert),
+				},
 			}
 			if bao != nil {
 				inputs.rootCaCert = bao.rootCaCert
@@ -111,12 +125,17 @@ func main() {
 			if daggerEngine == "" {
 				daggerEngine = "tcp://dagger-engine.dagger.svc.cluster.local:1234"
 			}
-			if err := configureGitHubCI(ctx, githubInputs{
+			gh := githubInputs{
 				owner:              owner,
 				repositories:       repos,
 				daggerEngine:       daggerEngine,
 				artifactKeeperHost: artifactKeeperHost,
-			}); err != nil {
+			}
+			if key, err := cfg.TrySecret("cosignPrivateKey"); err == nil {
+				gh.cosignKey = key
+				gh.cosignPassword = cfg.RequireSecret("cosignPassword")
+			}
+			if err := configureGitHubCI(ctx, gh); err != nil {
 				return err
 			}
 		}
