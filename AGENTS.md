@@ -14,9 +14,11 @@ Foundation and stateful API configuration with **Pulumi** (Go):
 - `sso.go` — Zitadel project, roles, the `groupsClaim` Action, OIDC & SAML v2 clients; writes generated client
   secrets straight into OpenBao KV.
 - `artifactkeeper.go` — Artifact Keeper projects, remote/hosted/virtual repositories, Zitadel SSO groups, GitHub
-  Actions OIDC mappings, token policy. Every proxy cache is declared here, never clicked in the UI.
-- `sdks/` — generated Pulumi SDK of the Artifact Keeper Terraform provider (`packages` in `Pulumi.yaml`): regenerate
-  with `pulumi package add`, never edit by hand.
+  Actions OIDC mappings, token policy. Every proxy cache is declared here, never clicked in the UI; a new HTTP
+  chart repository in `gitops/appsets/platform.yaml` needs its entry in `helmUpstreams`.
+- `storage.go` — RustFS users and bucket policies (one per S3 writer, plus Crossplane), keys into OpenBao KV.
+- `sdks/` — generated Pulumi SDKs of the Artifact Keeper and MinIO Terraform providers (`packages` in `Pulumi.yaml`):
+  regenerate with `pulumi package add`, then `go mod tidy` inside the SDK; never edit by hand.
 - `github.go` — GitHub Actions variables (`DAGGER_ENGINE`, Artifact Keeper package and Trivy DB proxies, OpenBao
   signing key and JWT role). Never put signing keys into GitHub secrets: CI signs through OpenBao transit.
 - Verify before committing: `dagger check --env ci` (runs `go`, `golangci-lint`, `staticcheck`, Trivy, zizmor).

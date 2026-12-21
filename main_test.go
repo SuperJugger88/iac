@@ -34,6 +34,8 @@ func (m *unitMocks) NewResource(args pulumi.MockResourceArgs) (string, resource.
 		outs["certificate"] = resource.NewStringProperty("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
 	case "random:index/randomBytes:RandomBytes":
 		outs["base64"] = resource.NewStringProperty("dGVzdA==")
+	case "random:index/randomPassword:RandomPassword":
+		outs["result"] = resource.NewStringProperty("pw-" + args.Name)
 	case "vault:transit/secretBackendKey:SecretBackendKey":
 		outs["keys"] = resource.NewArrayProperty([]resource.PropertyValue{
 			resource.NewObjectProperty(resource.PropertyMap{"public_key": resource.NewStringProperty("-----BEGIN PUBLIC KEY-----\nv1\n-----END PUBLIC KEY-----")}),
@@ -59,7 +61,7 @@ func (m *unitMocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error)
 func TestStackModules(t *testing.T) {
 	mocks := &unitMocks{}
 	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-		if _, err := deployCluster(ctx, clusterInputs{
+		cluster, err := deployCluster(ctx, clusterInputs{
 			clusterName:        "homelab",
 			clusterEndpoint:    "https://10.0.0.10:6443",
 			controlPlaneIPs:    []string{"10.0.0.10"},
@@ -70,7 +72,8 @@ func TestStackModules(t *testing.T) {
 			seal:               sealInputs{address: "https://192.168.1.5:8200", token: pulumi.String("s.seal"), caCertFile: "/dev/null"},
 			rootCaCert:         pulumi.String("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"),
 			cosignPublicKey:    pulumi.String("-----BEGIN PUBLIC KEY-----\nv1\n-----END PUBLIC KEY-----"),
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
 
@@ -103,14 +106,25 @@ func TestStackModules(t *testing.T) {
 			return err
 		}
 
-		if err := configureArtifactKeeper(ctx, artifactKeeperInputs{
+		mirrors, err := configureArtifactKeeper(ctx, artifactKeeperInputs{
 			host:             "artifacts.homelab.internal",
 			token:            pulumi.String("ak-token"),
 			zitadelDomain:    "auth.homelab.internal",
 			oidcClientID:     sso.artifactKeeperClientID,
 			oidcClientSecret: sso.artifactKeeperClientSecret,
 			githubOwner:      "SuperJugger88",
+		})
+		if err != nil {
+			return err
+		}
+		if err := configureObjectStorage(ctx, objectStorageInputs{
+			endpoint:        "s3.homelab.internal:443",
+			openbaoProvider: bao.provider,
+			kvMountPath:     bao.kvPath,
 		}); err != nil {
+			return err
+		}
+		if err := argoCDCluster(ctx, cluster, mirrors); err != nil {
 			return err
 		}
 
@@ -138,6 +152,16 @@ func TestArtifactKeeperRepositoriesResolve(t *testing.T) {
 			t.Errorf("repository %q declared twice", r.key)
 		}
 		formats[r.key] = r.format
+	}
+	for _, u := range helmUpstreams {
+		key := helmRemoteKey(u)
+		if _, dup := formats[key]; dup {
+			t.Errorf("Helm remote %q (%s) declared twice", key, u)
+		}
+		formats[key] = "helm"
+	}
+	if got := helmRemoteKey("https://charts.crossplane.io/stable"); got != "helm-charts-crossplane-io-stable" {
+		t.Errorf("helmRemoteKey = %q", got)
 	}
 	for registry, key := range registryRemotes {
 		if formats[key] != "docker" {

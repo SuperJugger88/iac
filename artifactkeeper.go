@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 
 	ak "github.com/pulumi/pulumi-terraform-provider/sdks/go/artifact-keeper/artifact-keeper"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -31,6 +33,7 @@ var remoteRepos = []repoSpec{
 	{key: registryRemotes["ghcr.io"], format: "docker", upstream: "https://ghcr.io"},
 	{key: registryRemotes["quay.io"], format: "docker", upstream: "https://quay.io"},
 	{key: registryRemotes["registry.k8s.io"], format: "docker", upstream: "https://registry.k8s.io"},
+	{key: registryRemotes["registry.dagger.io"], format: "docker", upstream: "https://registry.dagger.io"},
 	{key: "go-remote", format: "go", upstream: "https://proxy.golang.org"},
 	{key: "npm-remote", format: "npm", upstream: "https://registry.npmjs.org"},
 	{key: "pypi-remote", format: "pypi", upstream: "https://pypi.org"},
@@ -45,6 +48,35 @@ var remoteRepos = []repoSpec{
 	{key: "alpine-remote", format: "alpine", upstream: "https://dl-cdn.alpinelinux.org/alpine"},
 	{key: "debian-remote", format: "debian", upstream: "https://deb.debian.org/debian"},
 	{key: "huggingface-remote", format: "huggingface", upstream: "https://huggingface.co"},
+}
+
+// HTTP Helm repositories of `gitops/appsets/platform.yaml`; OCI charts come through the image remotes.
+// A chart repository added there needs its upstream here, or Argo CD gets a 404 once the mirror is on.
+var helmUpstreams = []string{
+	"https://helm.cilium.io",
+	"https://charts.jetstack.io",
+	"https://openebs.github.io/openebs",
+	"https://cloudnative-pg.io/charts",
+	"https://openbao.github.io/openbao-helm",
+	"https://charts.external-secrets.io",
+	"https://kyverno.github.io/kyverno",
+	"https://charts.rustfs.com",
+	"https://charts.zitadel.com",
+	"https://artifact-keeper.github.io/artifact-keeper-iac",
+	"https://argoproj.github.io/argo-helm",
+	"https://kedacore.github.io/charts",
+	"https://victoriametrics.github.io/helm-charts",
+	"https://open-telemetry.github.io/opentelemetry-helm-charts",
+	"https://helm.vector.dev",
+	"https://robusta-charts.storage.googleapis.com",
+	"https://kubernetes-sigs.github.io/external-dns",
+	"https://charts.crossplane.io/stable",
+	"https://vmware-tanzu.github.io/helm-charts",
+}
+
+// helmRemoteKey must match the key the `platform` ApplicationSet template derives from `repoURL`.
+func helmRemoteKey(upstream string) string {
+	return "helm-" + strings.NewReplacer(".", "-", "/", "-").Replace(strings.TrimPrefix(upstream, "https://"))
 }
 
 // Hosted repositories teams and CI publish to; readable by any signed-in principal.
@@ -66,13 +98,14 @@ var virtualRepos = map[string][]string{
 	"cargo": {"cargo-local", "cargo-remote"},
 }
 
-func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) error {
+// configureArtifactKeeper returns the remote repositories, which must exist before Argo CD pulls through them.
+func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) ([]pulumi.Resource, error) {
 	provider, err := ak.NewProvider(ctx, "artifact-keeper", &ak.ProviderArgs{
 		Endpoint: pulumi.String("https://" + cfg.host),
 		Token:    cfg.token,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	opts := pulumi.Provider(provider)
 
@@ -83,7 +116,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 	} {
 		p, err := ak.NewProject(ctx, key, &ak.ProjectArgs{Key: pulumi.String(key), Name: pulumi.String(key), Description: pulumi.String(desc)}, opts)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		projects[key] = p
 	}
@@ -96,7 +129,12 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 		repos[key] = r
 		return err
 	}
-	for _, r := range remoteRepos {
+	var remotes []pulumi.Resource
+	specs := slices.Clone(remoteRepos)
+	for _, u := range helmUpstreams {
+		specs = append(specs, repoSpec{key: helmRemoteKey(u), format: "helm", upstream: u})
+	}
+	for _, r := range specs {
 		args := &ak.RepositoryArgs{
 			Format:      pulumi.String(r.format),
 			RepoType:    pulumi.String("remote"),
@@ -108,8 +146,9 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 			args.IndexUpstreamUrl = pulumi.String(r.index)
 		}
 		if err := newRepo(r.key, args); err != nil {
-			return err
+			return nil, err
 		}
+		remotes = append(remotes, repos[r.key])
 	}
 	for _, r := range localRepos {
 		if err := newRepo(r.key, &ak.RepositoryArgs{
@@ -118,7 +157,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 			Visibility: pulumi.String("internal"),
 			ProjectId:  projects["platform"].ID(),
 		}, pulumi.Protect(true)); err != nil { // holds published artifacts
-			return err
+			return nil, err
 		}
 	}
 	for key, members := range virtualRepos {
@@ -138,7 +177,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 			deps = append(deps, repos[m])
 		}
 		if err := newRepo(key, args, pulumi.DependsOn(deps)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -154,11 +193,11 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 		AttributeMapping:  pulumi.StringMap{"groups_claim": pulumi.String("groups"), "admin_group": pulumi.String(roleAdmins)},
 	}, opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	developers, err := ak.NewSsoOidcGroup(ctx, roleDevelopers, &ak.SsoOidcGroupArgs{ProviderId: sso.ID(), Name: pulumi.String(roleDevelopers)}, opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// CI publishes with GitHub Actions OIDC: no long-lived registry token in CI.
@@ -167,7 +206,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 		Description: pulumi.String("GitHub Actions of the default branch and release tags (CI OIDC)."),
 	}, opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var localIDs pulumi.StringArray
 	for _, r := range localRepos {
@@ -180,7 +219,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 				TargetId:      repos[r.key].ID(),
 				Actions:       pulumi.ToStringArray([]string{"read", "write"}),
 			}, opts); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -193,7 +232,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 		TokenTtlSecs: pulumi.Float64(900),
 	}, opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Claim filters are exact matches ANDed per key: the default branch, and any tag, of the owner's repositories.
 	for name, filter := range map[string]map[string]string{
@@ -202,7 +241,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 	} {
 		claims, err := json.Marshal(filter)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := ak.NewCiOidcIdentityMapping(ctx, name, &ak.CiOidcIdentityMappingArgs{
 			ProviderId:      github.ID(),
@@ -211,7 +250,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 			AllowedRepoIds:  localIDs,
 			GroupBindingIds: pulumi.StringArray{ciPublishers.ID()},
 		}, opts); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -223,5 +262,5 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) erro
 		MaxDays:                pulumi.Float64(90),
 		ApplyToServiceAccounts: pulumi.Bool(true),
 	}, opts)
-	return err
+	return remotes, err
 }
