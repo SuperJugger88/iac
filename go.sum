@@ -163,8 +163,8 @@ github.com/pulumi/appdash v0.0.0-20231130102222-75f619a67231 h1:vkHw5I/plNdTr435
 github.com/pulumi/appdash v0.0.0-20231130102222-75f619a67231/go.mod h1:murToZ2N9hNJzewjHBgfFdXhZKjY3z5cYC1VXk+lbFE=
 github.com/pulumi/pulumi-cloud-sdk/go v1.20261210.0 h1:ajda1rnaG21j4+80SN2Zs8Yk0ehuQJdoURhJAgn6ULY=
 github.com/pulumi/pulumi-cloud-sdk/go v1.20261210.0/go.mod h1:aMwd3130zrFnJzpXi0X+Jd9DidPGT2I5zwGOhqqQ/GA=
-github.com/pulumi/pulumi-github/sdk/v6 v6.15.1 h1:pO/3GeQ9ZcYwk1WuDCEUfszZuZN7HDWfvrS31yC5/UE=
-github.com/pulumi/pulumi-github/sdk/v6 v6.15.1/go.mod h1:ZEY9AQt6RCbcKVxLEFTNZa+UIJX0vWEnsBlmeRVwgoU=
+github.com/pulumi/pulumi-gitlab/sdk/v10 v10.6.0 h1:E+UrLz4xXlExTE19TNnZ7wvkQPoYzDDf5IOfJsrYnHc=
+github.com/pulumi/pulumi-gitlab/sdk/v10 v10.6.0/go.mod h1:QRncRfU2mHQCf+2p3BIgsHhwLBwhE9Pq4nDiNSWbrNs=
 github.com/pulumi/pulumi-kubernetes/sdk/v4 v4.35.2 h1:40GWzZv7tl/rCbYsoBToxpFti3P5Zn/662CJG7i3TTI=
 github.com/pulumi/pulumi-kubernetes/sdk/v4 v4.35.2/go.mod h1:44QBs5gQgCEoXHZ8W4Blx9KMUfuf2xkaCpeg6aQJEV4=
 github.com/pulumi/pulumi-random/sdk/v4 v4.21.6 h1:BJwl6OVO9rVhHeiqJaujCOG7R4ZXBr0mypWNuuaCQfA=

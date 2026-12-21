@@ -1,4 +1,4 @@
-# ci-flow checks (`dagger.toml` includes its preset) on the shared Dagger engine.
+# ci-flow checks (`dagger.toml` includes its preset) on the GitHub-hosted runner; the engine runs inside the job.
 name: ci
 
 on:
@@ -14,11 +14,7 @@ concurrency:
 
 jobs:
   dagger:
-    # Checks skip until the repository variable DAGGER_ENGINE points at an engine (`-` is the placeholder).
-    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@c39efc085c3fc08b16d0a5b021183cdca8d45984 # v2.6.0
-    with:
-      engine: ${{ vars.DAGGER_ENGINE }}
-      runs-on: ${{ vars.DAGGER_RUNS_ON }}
+    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@605eb03a49af2c2f95c9507a7116a01cb89f9510 # v2.7.0
     # The called workflow's publish job declares these; GitHub requires them even when publish is off.
     permissions:
       contents: read

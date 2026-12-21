@@ -1,26 +1,18 @@
 # AGENTS.md
 
-Foundation and stateful API configuration with **Pulumi** (Go):
+Foundation and stateful API configuration with **Pulumi** (Go), as two stacks over shared packages:
 
-- `cluster.go` — Talos Linux nodes (registry mirrors via Artifact Keeper, internal CA trust, tuppr Talos API access),
-  `kubeconfig`, Cilium + LoadBalancer IP pool, the `openbao-seal` Secret, Argo CD and the root `homelab` `Application`
-  (`appsets/`), which only Pulumi owns.
-- `seal.go` — transit unseal key and encrypt/decrypt-only token on the seal OpenBao (`provision` role `seal`),
-  and the `openbao-seal` Service that names it in the cluster; the unseal key never enters the cluster.
-  Do not deploy steady-state Kubernetes workloads here: once `homelab` exists, `gitops` ApplicationSets own them.
-- `openbao.go` — OpenBao KV-v2, PKI internal CA, Kubernetes auth roles (External Secrets, cert-manager, Raft snapshots),
-  DNS TSIG key (`secret/dns/rfc2136`), the Salt master AppRole, and the Cosign transit key with its GitHub OIDC
-  (JWT) sign-only role.
-- `sso.go` — Zitadel project, roles, the `groupsClaim` Action, OIDC & SAML v2 clients; writes generated client
-  secrets straight into OpenBao KV.
-- `artifactkeeper.go` — Artifact Keeper projects, remote/hosted/virtual repositories, Zitadel SSO groups, GitHub
-  Actions OIDC mappings, token policy. Every proxy cache is declared here, never clicked in the UI; a new HTTP
-  chart repository in `gitops/appsets/platform.yaml` needs its entry in `helmUpstreams`.
-- `storage.go` — RustFS users and bucket policies (one per S3 writer, plus Crossplane), keys into OpenBao KV.
-- `secrets.go` — every credential the platform generates itself, written to OpenBao KV; only third-party
-  credentials are seeded by hand.
-- `sdks/` — generated Pulumi SDKs of the Artifact Keeper and RustFS Terraform providers (`packages` in `Pulumi.yaml`):
-  regenerate with `pulumi package add`, then `go mod tidy` inside the SDK; never edit by hand.
-- `github.go` — GitHub Actions variables (`DAGGER_ENGINE`, Artifact Keeper package and Trivy DB proxies, OpenBao
-  signing key and JWT role). Never put signing keys into GitHub secrets: CI signs through OpenBao transit.
+- `stacks/<stack>/main.go` only reads config and composes components; no resources are declared there.
+- `internal/<domain>/` — one package and one component resource (`homelab:index:<Name>`) per domain. Every
+  resource is a child of its component (`pulumi.Parent`). Cross-domain values travel through component fields
+  (e.g. `*openbao.OpenBao`), never through package-level state.
+- `stacks/cluster` must never depend on a running platform: platform outputs arrive only through the optional
+  `platformStack` reference, read as plain values (`GetOutputDetails`) because they decide which resources exist.
+- Do not deploy steady-state Kubernetes workloads here: once `homelab` exists, `gitops` ApplicationSets own them.
+- Values that differ per environment live in `stacks/<stack>/Pulumi.homelab.yaml`, never as literals in Go.
+- A new HTTP chart repository in `gitops/appsets/platform.yaml` needs its entry in `helmUpstreams`
+  (`internal/artifactkeeper`); a new S3 writer its user in `internal/storage` and a Crossplane `Bucket` in gitops.
+- `sdks/` is generated (`pulumi package add`); never edit it by hand.
+- Never put signing keys into CI secrets: CI signs through OpenBao transit (`internal/gitlab`).
+- Tests use `internal/mocks`; synthesize components offline, never call real providers.
 - Verify before committing: `dagger check --env ci` (runs `go`, `golangci-lint`, `staticcheck`, Trivy, zizmor).

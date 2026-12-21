@@ -1,31 +1,34 @@
-package main
+// Package storage declares RustFS users through its bridged Terraform provider: one per S3 writer, limited
+// to its own bucket, plus Crossplane (bucket configuration only). Each user's keys land in OpenBao
+// `storage/<user>`; the root keys reach only RustFS and this component.
+package storage
 
 import (
-	"encoding/json"
-
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi-terraform-provider/sdks/go/rustfs/rustfs"
-	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault"
-	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/kv"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/superjugger88/iac/internal/openbao"
 )
 
-type objectStorageInputs struct {
+type Args struct {
 	// RustFS S3 endpoint as host:port, served over TLS by the Cilium Gateway with the internal CA.
-	endpoint        string
-	rootAccessKey   pulumi.StringOutput
-	rootSecretKey   pulumi.StringOutput
-	openbaoProvider *vault.Provider
-	kvMountPath     pulumi.StringOutput
+	Endpoint string
+	OpenBao  *openbao.OpenBao
 }
 
-// One RustFS user per writer, each limited to its own bucket. The root keys (`storage/rustfs`) stay with
-// RustFS itself and this stage; every user's keys land in `storage/<user>` for its ExternalSecret.
+type Storage struct {
+	pulumi.ResourceState
+}
+
+// Writer → bucket. Buckets themselves are Crossplane `Bucket`s in gitops/storage.
 var bucketUsers = map[string]string{
 	"velero":           "velero",
 	"cnpg":             "cnpg-backups",
 	"openbao-snapshot": "openbao-snapshots",
 	"artifact-keeper":  "artifact-keeper",
+	// Backups of the GitLab host (provision role `gitlab`), read there through the Salt pillar.
+	"gitlab": "gitlab-backups",
 }
 
 var allBuckets = pulumi.StringArray{pulumi.String("arn:aws:s3:::*")}
@@ -49,52 +52,50 @@ func bucketStatements(bucket string) rustfs.PolicyStatementArray {
 	}}
 }
 
-func configureObjectStorage(ctx *pulumi.Context, cfg objectStorageInputs) error {
-	provider, err := rustfs.NewProvider(ctx, "rustfs", &rustfs.ProviderArgs{
-		Endpoint:  pulumi.String(cfg.endpoint),
-		Ssl:       pulumi.Bool(true),
-		AccessKey: cfg.rootAccessKey,
-		SecretKey: cfg.rootSecretKey,
-	})
-	if err != nil {
-		return err
+func New(ctx *pulumi.Context, name string, args Args, opts ...pulumi.ResourceOption) (*Storage, error) {
+	s := &Storage{}
+	if err := ctx.RegisterComponentResource("homelab:index:Storage", name, s, opts...); err != nil {
+		return nil, err
 	}
-	opts := pulumi.Provider(provider)
+	parent := pulumi.Parent(s)
+	provider, err := rustfs.NewProvider(ctx, "rustfs", &rustfs.ProviderArgs{
+		Endpoint:  pulumi.String(args.Endpoint),
+		Ssl:       pulumi.Bool(true),
+		AccessKey: args.OpenBao.RustFSAccessKey,
+		SecretKey: args.OpenBao.RustFSSecretKey,
+	}, parent)
+	if err != nil {
+		return nil, err
+	}
+	in := []pulumi.ResourceOption{parent, pulumi.Provider(provider)}
 
 	statements := map[string]rustfs.PolicyStatementArray{"crossplane": crossplaneStatements}
 	for user, bucket := range bucketUsers {
 		statements[user] = bucketStatements(bucket)
 	}
 	for user, document := range statements {
-		secret, err := random.NewRandomPassword(ctx, "rustfs-"+user, &random.RandomPasswordArgs{Length: pulumi.Int(40), Special: pulumi.Bool(false)})
+		secret, err := random.NewRandomPassword(ctx, "rustfs-"+user, &random.RandomPasswordArgs{Length: pulumi.Int(40), Special: pulumi.Bool(false)}, parent)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		u, err := rustfs.NewUser(ctx, user, &rustfs.UserArgs{AccessKey: pulumi.String(user), SecretKey: secret.Result}, opts)
+		u, err := rustfs.NewUser(ctx, user, &rustfs.UserArgs{AccessKey: pulumi.String(user), SecretKey: secret.Result}, in...)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		p, err := rustfs.NewPolicy(ctx, user, &rustfs.PolicyArgs{Name: pulumi.String(user), Statements: document}, opts)
+		p, err := rustfs.NewPolicy(ctx, user, &rustfs.PolicyArgs{Name: pulumi.String(user), Statements: document}, in...)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := rustfs.NewUserPolicyAttachment(ctx, user, &rustfs.UserPolicyAttachmentArgs{
 			User:   pulumi.String(user),
 			Policy: pulumi.String(user),
-		}, opts, pulumi.DependsOn([]pulumi.Resource{u, p})); err != nil {
-			return err
+		}, append(in, pulumi.DependsOn([]pulumi.Resource{u, p}))...); err != nil {
+			return nil, err
 		}
-		payload := secret.Result.ApplyT(func(s string) (string, error) {
-			b, err := json.Marshal(map[string]string{"RUSTFS_ACCESS_KEY": user, "RUSTFS_SECRET_KEY": s})
-			return string(b), err
-		}).(pulumi.StringOutput)
-		if _, err := kv.NewSecretV2(ctx, "storage-"+user, &kv.SecretV2Args{
-			Mount:    cfg.kvMountPath,
-			Name:     pulumi.String("storage/" + user),
-			DataJson: pulumi.ToSecret(payload).(pulumi.StringOutput),
-		}, pulumi.Provider(cfg.openbaoProvider)); err != nil {
-			return err
+		if err := args.OpenBao.WriteKV(ctx, "storage-"+user, "storage/"+user,
+			pulumi.StringMap{"RUSTFS_ACCESS_KEY": pulumi.String(user), "RUSTFS_SECRET_KEY": secret.Result}, parent); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return s, ctx.RegisterResourceOutputs(s, pulumi.Map{})
 }
