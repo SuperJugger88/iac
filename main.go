@@ -47,6 +47,7 @@ func main() {
 		}
 
 		// 1. Talos cluster + Cilium + Argo CD bootstrap (`homelab-iac:enableCluster=true`).
+		var cluster *clusterOutputs
 		if cfg.GetBool("enableCluster") {
 			clusterName := cfg.Get("clusterName")
 			if clusterName == "" {
@@ -85,13 +86,14 @@ func main() {
 				inputs.rootCaCert = bao.rootCaCert
 				inputs.cosignPublicKey = bao.cosignPublicKey
 			}
-			out, err := deployCluster(ctx, inputs)
-			if err != nil {
+			if cluster, err = deployCluster(ctx, inputs); err != nil {
 				return err
 			}
-			ctx.Export("kubeconfig", out.kubeconfig)
-			ctx.Export("talosCaCert", out.talosCaCert)
+			ctx.Export("kubeconfig", cluster.kubeconfig)
+			ctx.Export("talosCaCert", cluster.talosCaCert)
 		}
+
+		var mirrors []pulumi.Resource
 
 		// 2b. Zitadel OIDC/SAML SSO, client secrets written into OpenBao.
 		if bao != nil {
@@ -120,7 +122,7 @@ func main() {
 			// 2c. Artifact Keeper repositories, SSO, groups and CI OIDC (`homelab-iac:enableArtifactKeeper=true`,
 			// once Argo CD runs it).
 			if cfg.GetBool("enableArtifactKeeper") {
-				if err := configureArtifactKeeper(ctx, artifactKeeperInputs{
+				if mirrors, err = configureArtifactKeeper(ctx, artifactKeeperInputs{
 					host:             artifactKeeperHost,
 					token:            cfg.RequireSecret("artifactKeeperToken"),
 					zitadelDomain:    zitadelDomain,
@@ -130,6 +132,25 @@ func main() {
 				}); err != nil {
 					return err
 				}
+			}
+
+			// 2d. RustFS user per backup writer and for Crossplane (`homelab-iac:enableObjectStorage=true`,
+			// once RustFS runs); keys go to OpenBao `storage/<user>`.
+			if cfg.GetBool("enableObjectStorage") {
+				if err := configureObjectStorage(ctx, objectStorageInputs{
+					endpoint:        "s3." + internalDomain + ":443",
+					openbaoProvider: bao.provider,
+					kvMountPath:     bao.kvPath,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+
+		// Argo CD pulls Helm charts through Artifact Keeper once its remotes exist.
+		if cluster != nil {
+			if err := argoCDCluster(ctx, cluster, mirrors); err != nil {
+				return err
 			}
 		}
 

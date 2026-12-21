@@ -32,6 +32,38 @@ type clusterInputs struct {
 type clusterOutputs struct {
 	kubeconfig  pulumi.Output
 	talosCaCert pulumi.Output
+	k8s         *kubernetes.Provider
+	argocd      pulumi.Resource
+}
+
+// argoCDCluster declares the in-cluster destination with the label the `platform` ApplicationSet reads:
+// `ready` pulls every Helm chart through Artifact Keeper, `pending` from upstream (bootstrap, before it runs).
+func argoCDCluster(ctx *pulumi.Context, out *clusterOutputs, mirrored []pulumi.Resource) error {
+	state := "pending"
+	if len(mirrored) > 0 {
+		state = "ready"
+	}
+	_, err := apiextensions.NewCustomResource(ctx, "argocd-in-cluster", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("v1"),
+		Kind:       pulumi.String("Secret"),
+		Metadata: &metav1.ObjectMetaArgs{
+			Name:      pulumi.String("in-cluster"),
+			Namespace: pulumi.String("argocd"),
+			Labels: pulumi.StringMap{
+				"argocd.argoproj.io/secret-type":   pulumi.String("cluster"),
+				"homelab.internal/artifact-keeper": pulumi.String(state),
+			},
+		},
+		OtherFields: kubernetes.UntypedArgs{
+			"type": pulumi.String("Opaque"),
+			"stringData": pulumi.StringMap{
+				"name":   pulumi.String("in-cluster"),
+				"server": pulumi.String("https://kubernetes.default.svc"),
+				"config": pulumi.String(`{"tlsClientConfig":{"insecure":false}}`),
+			},
+		},
+	}, pulumi.Provider(out.k8s), pulumi.DependsOn(append(mirrored, out.argocd)))
+	return err
 }
 
 // Artifact Keeper remote repository per upstream registry, keyed by the registry containerd pulls from.
@@ -40,6 +72,8 @@ var registryRemotes = map[string]string{
 	"ghcr.io":         "ghcr-remote",
 	"quay.io":         "quay-remote",
 	"registry.k8s.io": "k8s-remote",
+	// Dagger engine image and its OCI Helm chart.
+	"registry.dagger.io": "dagger-remote",
 }
 
 // machinePatch disables the default CNI and kube-proxy for Cilium eBPF, raises vm.max_map_count for
@@ -317,5 +351,7 @@ func deployCluster(ctx *pulumi.Context, cfg clusterInputs) (*clusterOutputs, err
 	return &clusterOutputs{
 		kubeconfig:  pulumi.ToSecret(kubeconfig.KubeconfigRaw),
 		talosCaCert: pulumi.ToSecret(secrets.ClientConfiguration.CaCertificate()),
+		k8s:         k8sProvider,
+		argocd:      argocd,
 	}, nil
 }

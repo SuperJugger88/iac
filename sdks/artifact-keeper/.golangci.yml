@@ -1,0 +1,2 @@
+# Project boundary for the generated SDK, skipped by `lint` in ../../dagger.toml.
+version: "2"

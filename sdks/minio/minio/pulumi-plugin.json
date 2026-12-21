@@ -1,0 +1,10 @@
+{
+  "resource": true,
+  "name": "terraform-provider",
+  "version": "1.5.1",
+  "parameterization": {
+    "name": "minio",
+    "version": "3.49.0",
+    "value": "eyJyZW1vdGUiOnsidXJsIjoicmVnaXN0cnkudGVycmFmb3JtLmlvL2FtaW51ZXphL21pbmlvIiwidmVyc2lvbiI6IjMuNDkuMCJ9fQ=="
+  }
+}
