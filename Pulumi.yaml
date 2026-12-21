@@ -1,0 +1,6 @@
+name: homelab-iac
+description: Talos cluster bootstrap, OpenBao auth/PKI/KV, Zitadel OIDC/SAML SSO, and GitHub CI wiring
+runtime:
+  name: nodejs
+  options:
+    packagemanager: npm

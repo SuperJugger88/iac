@@ -1,5 +1,5 @@
 # Team toolchain for this repository; end environments get theirs from provision/environments (Flox).
-# Add the runtime of the Pulumi program's language (node, python, go) once it is chosen.
 [tools]
+node = "26.15.1"
 pulumi = "3.281.0"
 talosctl = "1.14.8"
