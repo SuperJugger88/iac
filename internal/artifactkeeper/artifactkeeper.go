@@ -1,4 +1,8 @@
-package main
+// Package artifactkeeper declares Artifact Keeper through its bridged Terraform provider: read-only
+// pull-through caches of every public registry, protected hosted repositories with one virtual URL per
+// ecosystem, Zitadel SSO groups, GitLab CI OIDC publishing, and expiring tokens. Every proxy cache is
+// declared here, never clicked in the UI.
+package artifactkeeper
 
 import (
 	"encoding/json"
@@ -7,17 +11,35 @@ import (
 
 	ak "github.com/pulumi/pulumi-terraform-provider/sdks/go/artifact-keeper/artifact-keeper"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/superjugger88/iac/internal/mirrors"
+	"github.com/superjugger88/iac/internal/sso"
 )
 
-type artifactKeeperInputs struct {
-	host string
-	// Admin API token (`artifactKeeperToken`); Pulumi's host must trust the internal CA serving `host`.
-	token pulumi.StringInput
-	// Zitadel issuer and the Artifact Keeper OIDC client from sso.go.
-	zitadelDomain    string
-	oidcClientID     pulumi.StringInput
-	oidcClientSecret pulumi.StringInput
-	githubOwner      string
+type Args struct {
+	Host string
+	// Admin API token; the host running Pulumi must trust the internal CA serving Host.
+	Token pulumi.StringInput
+	// Zitadel issuer and the Artifact Keeper OIDC client the sso component created.
+	ZitadelDomain    string
+	OIDCClientID     pulumi.StringInput
+	OIDCClientSecret pulumi.StringInput
+	// GitLab CI publishing with its ID tokens; nil until GitLab runs.
+	CI *CI
+}
+
+type CI struct {
+	// GitLab URL, the issuer of its CI ID tokens.
+	Issuer string
+	// Top-level group whose protected branches and tags may publish.
+	Group string
+}
+
+type ArtifactKeeper struct {
+	pulumi.ResourceState
+
+	// Remote repositories; they must exist before Argo CD pulls charts through them.
+	Remotes []pulumi.Resource
 }
 
 type repoSpec struct {
@@ -27,15 +49,16 @@ type repoSpec struct {
 }
 
 // Pull-through caches. Public: containerd on the Talos nodes and the Dagger engine fetch anonymously, and
-// a remote is read-only. Image remotes keep the keys `registryRemotes` mirrors containerd onto.
+// a remote is read-only. Image remotes keep the keys containerd mirrors onto (mirrors.RegistryRemotes).
 var remoteRepos = []repoSpec{
-	{key: registryRemotes["docker.io"], format: "docker", upstream: "https://registry-1.docker.io"},
-	{key: registryRemotes["ghcr.io"], format: "docker", upstream: "https://ghcr.io"},
-	{key: registryRemotes["quay.io"], format: "docker", upstream: "https://quay.io"},
-	{key: registryRemotes["registry.k8s.io"], format: "docker", upstream: "https://registry.k8s.io"},
-	{key: registryRemotes["registry.dagger.io"], format: "docker", upstream: "https://registry.dagger.io"},
-	{key: registryRemotes["gcr.io"], format: "docker", upstream: "https://gcr.io"},
-	{key: registryRemotes["cgr.dev"], format: "docker", upstream: "https://cgr.dev"},
+	{key: mirrors.RegistryRemotes["docker.io"], format: "docker", upstream: "https://registry-1.docker.io"},
+	{key: mirrors.RegistryRemotes["ghcr.io"], format: "docker", upstream: "https://ghcr.io"},
+	{key: mirrors.RegistryRemotes["quay.io"], format: "docker", upstream: "https://quay.io"},
+	{key: mirrors.RegistryRemotes["registry.k8s.io"], format: "docker", upstream: "https://registry.k8s.io"},
+	{key: mirrors.RegistryRemotes["registry.dagger.io"], format: "docker", upstream: "https://registry.dagger.io"},
+	{key: mirrors.RegistryRemotes["gcr.io"], format: "docker", upstream: "https://gcr.io"},
+	{key: mirrors.RegistryRemotes["cgr.dev"], format: "docker", upstream: "https://cgr.dev"},
+	{key: mirrors.RegistryRemotes["registry.gitlab.com"], format: "docker", upstream: "https://registry.gitlab.com"},
 	{key: "go-remote", format: "go", upstream: "https://proxy.golang.org"},
 	{key: "npm-remote", format: "npm", upstream: "https://registry.npmjs.org"},
 	{key: "pypi-remote", format: "pypi", upstream: "https://pypi.org"},
@@ -49,11 +72,15 @@ var remoteRepos = []repoSpec{
 	{key: "conda-remote", format: "conda", upstream: "https://conda.anaconda.org/conda-forge"},
 	{key: "alpine-remote", format: "alpine", upstream: "https://dl-cdn.alpinelinux.org/alpine"},
 	{key: "debian-remote", format: "debian", upstream: "https://deb.debian.org/debian"},
+	// GitLab CE Linux packages for the `gitlab` host role in provision.
+	{key: "gitlab-ce-remote", format: "debian", upstream: "https://packages.gitlab.com/gitlab/gitlab-ce/debian"},
 	{key: "huggingface-remote", format: "huggingface", upstream: "https://huggingface.co"},
-	// Release assets (Grafana datasource plugins) and pinned raw files (dashboards and alert rules the
-	// victoria-metrics sync-job loads), served as `/api/v1/repositories/<key>/download/<path>`.
+	// Release assets (Grafana datasource plugins), pinned raw files (dashboards and alert rules the
+	// victoria-metrics sync-job loads) and the GitLab package signing key, served as
+	// `/api/v1/repositories/<key>/download/<path>`.
 	{key: "github-remote", format: "generic", upstream: "https://github.com"},
 	{key: "github-raw-remote", format: "generic", upstream: "https://raw.githubusercontent.com"},
+	{key: "gitlab-packages-remote", format: "generic", upstream: "https://packages.gitlab.com"},
 }
 
 // HTTP Helm repositories of `gitops/appsets/platform.yaml`; OCI charts come through the image remotes.
@@ -79,6 +106,7 @@ var helmUpstreams = []string{
 	"https://charts.crossplane.io/stable",
 	"https://vmware-tanzu.github.io/helm-charts",
 	"https://prometheus-community.github.io/helm-charts",
+	"https://charts.gitlab.io",
 }
 
 // helmRemoteKey must match the key the `platform` ApplicationSet template derives from `repoURL`.
@@ -105,23 +133,26 @@ var virtualRepos = map[string][]string{
 	"cargo": {"cargo-local", "cargo-remote"},
 }
 
-// configureArtifactKeeper returns the remote repositories, which must exist before Argo CD pulls through them.
-func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) ([]pulumi.Resource, error) {
+func New(ctx *pulumi.Context, name string, args Args, opts ...pulumi.ResourceOption) (*ArtifactKeeper, error) {
+	a := &ArtifactKeeper{}
+	if err := ctx.RegisterComponentResource("homelab:index:ArtifactKeeper", name, a, opts...); err != nil {
+		return nil, err
+	}
 	provider, err := ak.NewProvider(ctx, "artifact-keeper", &ak.ProviderArgs{
-		Endpoint: pulumi.String("https://" + cfg.host),
-		Token:    cfg.token,
-	})
+		Endpoint: pulumi.String("https://" + args.Host),
+		Token:    args.Token,
+	}, pulumi.Parent(a))
 	if err != nil {
 		return nil, err
 	}
-	opts := pulumi.Provider(provider)
+	in := []pulumi.ResourceOption{pulumi.Parent(a), pulumi.Provider(provider)}
 
 	projects := map[string]*ak.Project{}
 	for key, desc := range map[string]string{
 		"mirrors":  "Read-only pull-through caches of public registries.",
 		"platform": "Hosted and virtual repositories of the homelab teams.",
 	} {
-		p, err := ak.NewProject(ctx, key, &ak.ProjectArgs{Key: pulumi.String(key), Name: pulumi.String(key), Description: pulumi.String(desc)}, opts)
+		p, err := ak.NewProject(ctx, key, &ak.ProjectArgs{Key: pulumi.String(key), Name: pulumi.String(key), Description: pulumi.String(desc)}, in...)
 		if err != nil {
 			return nil, err
 		}
@@ -129,20 +160,19 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) ([]p
 	}
 
 	repos := map[string]*ak.Repository{}
-	newRepo := func(key string, args *ak.RepositoryArgs, extra ...pulumi.ResourceOption) error {
-		args.Key = pulumi.String(key)
-		args.Name = pulumi.String(key)
-		r, err := ak.NewRepository(ctx, key, args, append(extra, opts)...)
+	newRepo := func(key string, repoArgs *ak.RepositoryArgs, extra ...pulumi.ResourceOption) error {
+		repoArgs.Key = pulumi.String(key)
+		repoArgs.Name = pulumi.String(key)
+		r, err := ak.NewRepository(ctx, key, repoArgs, append(slices.Clone(in), extra...)...)
 		repos[key] = r
 		return err
 	}
-	var remotes []pulumi.Resource
 	specs := slices.Clone(remoteRepos)
 	for _, u := range helmUpstreams {
 		specs = append(specs, repoSpec{key: helmRemoteKey(u), format: "helm", upstream: u})
 	}
 	for _, r := range specs {
-		args := &ak.RepositoryArgs{
+		repoArgs := &ak.RepositoryArgs{
 			Format:      pulumi.String(r.format),
 			RepoType:    pulumi.String("remote"),
 			UpstreamUrl: pulumi.String(r.upstream),
@@ -150,12 +180,12 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) ([]p
 			ProjectId:   projects["mirrors"].ID(),
 		}
 		if r.index != "" {
-			args.IndexUpstreamUrl = pulumi.String(r.index)
+			repoArgs.IndexUpstreamUrl = pulumi.String(r.index)
 		}
-		if err := newRepo(r.key, args); err != nil {
+		if err := newRepo(r.key, repoArgs); err != nil {
 			return nil, err
 		}
-		remotes = append(remotes, repos[r.key])
+		a.Remotes = append(a.Remotes, repos[r.key])
 	}
 	for _, r := range localRepos {
 		if err := newRepo(r.key, &ak.RepositoryArgs{
@@ -168,7 +198,7 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) ([]p
 		}
 	}
 	for key, members := range virtualRepos {
-		args := &ak.RepositoryArgs{
+		repoArgs := &ak.RepositoryArgs{
 			Format:     pulumi.String(key),
 			RepoType:   pulumi.String("virtual"),
 			Members:    pulumi.ToStringArray(members),
@@ -177,97 +207,95 @@ func configureArtifactKeeper(ctx *pulumi.Context, cfg artifactKeeperInputs) ([]p
 		}
 		if key == "npm" {
 			// A public package never shadows a hosted name (dependency confusion).
-			args.NpmVirtualIsolateHostedNames = pulumi.Bool(true)
+			repoArgs.NpmVirtualIsolateHostedNames = pulumi.Bool(true)
 		}
 		var deps []pulumi.Resource
 		for _, m := range members {
 			deps = append(deps, repos[m])
 		}
-		if err := newRepo(key, args, pulumi.DependsOn(deps)); err != nil {
+		if err := newRepo(key, repoArgs, pulumi.DependsOn(deps)); err != nil {
 			return nil, err
 		}
 	}
 
 	// People sign in through Zitadel; `platform-admins` become administrators, `developers` publish.
-	sso, err := ak.NewSsoOidc(ctx, "zitadel", &ak.SsoOidcArgs{
+	zitadel, err := ak.NewSsoOidc(ctx, "zitadel", &ak.SsoOidcArgs{
 		Name:              pulumi.String("zitadel"),
-		IssuerUrl:         pulumi.String("https://" + cfg.zitadelDomain),
-		ClientId:          cfg.oidcClientID,
-		ClientSecret:      cfg.oidcClientSecret,
+		IssuerUrl:         pulumi.String("https://" + args.ZitadelDomain),
+		ClientId:          args.OIDCClientID,
+		ClientSecret:      args.OIDCClientSecret,
 		Scopes:            pulumi.ToStringArray([]string{"openid", "profile", "email"}),
 		AutoCreateUsers:   pulumi.Bool(true),
 		MapGroupsToGroups: pulumi.Bool(true),
-		AttributeMapping:  pulumi.StringMap{"groups_claim": pulumi.String("groups"), "admin_group": pulumi.String(roleAdmins)},
-	}, opts)
+		AttributeMapping:  pulumi.StringMap{"groups_claim": pulumi.String("groups"), "admin_group": pulumi.String(sso.RoleAdmins)},
+	}, in...)
 	if err != nil {
 		return nil, err
 	}
-	developers, err := ak.NewSsoOidcGroup(ctx, roleDevelopers, &ak.SsoOidcGroupArgs{ProviderId: sso.ID(), Name: pulumi.String(roleDevelopers)}, opts)
+	developers, err := ak.NewSsoOidcGroup(ctx, sso.RoleDevelopers, &ak.SsoOidcGroupArgs{ProviderId: zitadel.ID(), Name: pulumi.String(sso.RoleDevelopers)}, in...)
 	if err != nil {
 		return nil, err
 	}
-
-	// CI publishes with GitHub Actions OIDC: no long-lived registry token in CI.
+	// CI publishes with its job's OIDC token: no long-lived registry token in CI.
 	ciPublishers, err := ak.NewGroup(ctx, "ci-publishers", &ak.GroupArgs{
 		Name:        pulumi.String("ci-publishers"),
-		Description: pulumi.String("GitHub Actions of the default branch and release tags (CI OIDC)."),
-	}, opts)
+		Description: pulumi.String("GitLab CI jobs of protected branches and tags (CI OIDC)."),
+	}, in...)
 	if err != nil {
 		return nil, err
 	}
 	var localIDs pulumi.StringArray
 	for _, r := range localRepos {
 		localIDs = append(localIDs, repos[r.key].ID().ToStringOutput())
-		for name, principal := range map[string]pulumi.IDOutput{roleDevelopers: developers.ID(), "ci-publishers": ciPublishers.ID()} {
-			if _, err := ak.NewPermission(ctx, name+"-"+r.key, &ak.PermissionArgs{
+		for principalName, principal := range map[string]pulumi.IDOutput{sso.RoleDevelopers: developers.ID(), "ci-publishers": ciPublishers.ID()} {
+			if _, err := ak.NewPermission(ctx, principalName+"-"+r.key, &ak.PermissionArgs{
 				PrincipalType: pulumi.String("group"),
 				PrincipalId:   principal,
 				TargetType:    pulumi.String("repository"),
 				TargetId:      repos[r.key].ID(),
 				Actions:       pulumi.ToStringArray([]string{"read", "write"}),
-			}, opts); err != nil {
+			}, in...); err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	github, err := ak.NewCiOidcProvider(ctx, "github-actions", &ak.CiOidcProviderArgs{
-		Name:         pulumi.String("github-actions"),
-		ProviderType: pulumi.String("github"),
-		IssuerUrl:    pulumi.String("https://token.actions.githubusercontent.com"),
-		Audience:     pulumi.String("artifact-keeper"),
-		TokenTtlSecs: pulumi.Float64(900),
-	}, opts)
-	if err != nil {
-		return nil, err
-	}
-	// Claim filters are exact matches ANDed per key: the default branch, and any tag, of the owner's repositories.
-	for name, filter := range map[string]map[string]string{
-		"github-main":         {"repository_owner": cfg.githubOwner, "ref": "refs/heads/main"},
-		"github-release-tags": {"repository_owner": cfg.githubOwner, "ref_type": "tag"},
-	} {
-		claims, err := json.Marshal(filter)
+	if args.CI != nil {
+		gitlab, err := ak.NewCiOidcProvider(ctx, "gitlab-ci", &ak.CiOidcProviderArgs{
+			Name:         pulumi.String("gitlab-ci"),
+			ProviderType: pulumi.String("gitlab"),
+			IssuerUrl:    pulumi.String(args.CI.Issuer),
+			Audience:     pulumi.String("artifact-keeper"),
+			TokenTtlSecs: pulumi.Float64(900),
+		}, in...)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := ak.NewCiOidcIdentityMapping(ctx, name, &ak.CiOidcIdentityMappingArgs{
-			ProviderId:      github.ID(),
-			Name:            pulumi.String(name),
+		// Claim filters are exact matches ANDed per key: protected branches and tags of the group's projects.
+		claims, err := json.Marshal(map[string]string{"namespace_path": args.CI.Group, "ref_protected": "true"})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := ak.NewCiOidcIdentityMapping(ctx, "gitlab-protected", &ak.CiOidcIdentityMappingArgs{
+			ProviderId:      gitlab.ID(),
+			Name:            pulumi.String("gitlab-protected"),
 			ClaimFilters:    pulumi.String(claims),
 			AllowedRepoIds:  localIDs,
 			GroupBindingIds: pulumi.StringArray{ciPublishers.ID()},
-		}, opts); err != nil {
+		}, in...); err != nil {
 			return nil, err
 		}
 	}
 
 	// Personal and service-account tokens always expire.
-	_, err = ak.NewTokenPolicy(ctx, "token-policy", &ak.TokenPolicyArgs{
+	if _, err := ak.NewTokenPolicy(ctx, "token-policy", &ak.TokenPolicyArgs{
 		RequireExpiration:      pulumi.Bool(true),
 		MinDays:                pulumi.Float64(1),
 		DefaultDays:            pulumi.Float64(30),
 		MaxDays:                pulumi.Float64(90),
 		ApplyToServiceAccounts: pulumi.Bool(true),
-	}, opts)
-	return remotes, err
+	}, in...); err != nil {
+		return nil, err
+	}
+	return a, ctx.RegisterResourceOutputs(a, pulumi.Map{})
 }

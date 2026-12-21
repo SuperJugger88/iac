@@ -3,7 +3,7 @@ module github.com/superjugger88/iac
 go 1.27
 
 require (
-	github.com/pulumi/pulumi-github/sdk/v6 v6.15.1
+	github.com/pulumi/pulumi-gitlab/sdk/v10 v10.6.0
 	github.com/pulumi/pulumi-kubernetes/sdk/v4 v4.35.2
 	github.com/pulumi/pulumi-random/sdk/v4 v4.21.6
 	github.com/pulumi/pulumi-terraform-provider/sdks/go/artifact-keeper v0.0.0-00010101000000-000000000000

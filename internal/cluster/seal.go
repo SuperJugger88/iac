@@ -1,4 +1,4 @@
-package main
+package cluster
 
 import (
 	"fmt"
@@ -14,18 +14,18 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// sealInputs reach the seal OpenBao outside the cluster (provision role `seal`); address is
+// SealArgs reach the seal OpenBao outside the cluster (provision role `seal`); Address is
 // `https://<ip>:8200`, an IP since Knot DNS starts after the cluster OpenBao.
-type sealInputs struct {
-	address    string
-	token      pulumi.StringInput
-	caCertFile string
-	caCert     string
+type SealArgs struct {
+	Address    string
+	Token      pulumi.StringInput
+	CACertFile string
+	CACert     string
 }
 
 const (
 	unsealKeyName = "homelab-unseal"
-	// Encrypts the secrets inside this stack's state (`pulumi stack change-secrets-provider hashivault://homelab-pulumi`).
+	// Encrypts the secrets inside both stacks' state (`pulumi stack change-secrets-provider hashivault://homelab-pulumi`).
 	stateKeyName = "homelab-pulumi"
 	// sealServiceName names the seal host inside the cluster and in its certificate (no IP SAN).
 	sealServiceName = "openbao-seal"
@@ -43,23 +43,24 @@ func sealStanza() string {
 `
 }
 
-// configureAutoUnseal creates the transit key on the seal OpenBao and a periodic token that may only
-// encrypt/decrypt with it. The cluster OpenBao renews the token itself; the key never leaves the seal host.
-func configureAutoUnseal(ctx *pulumi.Context, cfg sealInputs) (pulumi.StringOutput, error) {
+// autoUnseal creates the transit keys on the seal OpenBao and a periodic token that may only
+// encrypt/decrypt with the unseal key. The cluster OpenBao renews the token itself; the key never leaves the seal host.
+func autoUnseal(ctx *pulumi.Context, args SealArgs, parent pulumi.ResourceOption) (pulumi.StringOutput, error) {
 	provider, err := vault.NewProvider(ctx, "openbao-seal", &vault.ProviderArgs{
-		Address:       pulumi.String(cfg.address),
-		Token:         cfg.token,
-		CaCertFile:    pulumi.String(cfg.caCertFile),
+		Address:       pulumi.String(args.Address),
+		Token:         args.Token,
+		CaCertFile:    pulumi.String(args.CACertFile),
 		TlsServerName: pulumi.String(sealServerName),
-	})
+	}, parent)
 	if err != nil {
 		return pulumi.StringOutput{}, err
 	}
+	opts := []pulumi.ResourceOption{parent, pulumi.Provider(provider)}
 
 	mount, err := vault.NewMount(ctx, "seal-transit", &vault.MountArgs{
 		Path: pulumi.String("transit"),
 		Type: pulumi.String("transit"),
-	}, pulumi.Provider(provider))
+	}, opts...)
 	if err != nil {
 		return pulumi.StringOutput{}, err
 	}
@@ -69,7 +70,7 @@ func configureAutoUnseal(ctx *pulumi.Context, cfg sealInputs) (pulumi.StringOutp
 		if _, err := transit.NewSecretBackendKey(ctx, name, &transit.SecretBackendKeyArgs{
 			Backend: mount.Path,
 			Name:    pulumi.String(name),
-		}, pulumi.Provider(provider), pulumi.Protect(true)); err != nil {
+		}, append(opts, pulumi.Protect(true))...); err != nil {
 			return pulumi.StringOutput{}, err
 		}
 	}
@@ -78,7 +79,7 @@ func configureAutoUnseal(ctx *pulumi.Context, cfg sealInputs) (pulumi.StringOutp
 		Name: pulumi.String("openbao-autounseal"),
 		Policy: pulumi.String(`path "transit/encrypt/` + unsealKeyName + `" { capabilities = ["update"] }
 path "transit/decrypt/` + unsealKeyName + `" { capabilities = ["update"] }`),
-	}, pulumi.Provider(provider))
+	}, opts...)
 	if err != nil {
 		return pulumi.StringOutput{}, err
 	}
@@ -89,7 +90,7 @@ path "transit/decrypt/` + unsealKeyName + `" { capabilities = ["update"] }`),
 		Period:      pulumi.String("768h"),
 		NoParent:    pulumi.Bool(true),
 		Renewable:   pulumi.Bool(true),
-	}, pulumi.Provider(provider))
+	}, opts...)
 	if err != nil {
 		return pulumi.StringOutput{}, err
 	}

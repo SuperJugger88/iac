@@ -1,6 +1,7 @@
-name: homelab-iac
-description: Talos cluster bootstrap, OpenBao auth/PKI/KV, Zitadel OIDC/SAML SSO, and GitHub CI wiring
+name: homelab-platform
+description: OpenBao, Zitadel SSO, Artifact Keeper, RustFS users and GitLab CI wiring of the running platform
 runtime: go
+# Bridged Terraform providers; their Go SDKs are generated into the repository's `sdks/` (README "SDKs").
 packages:
   artifact-keeper:
     source: terraform-provider

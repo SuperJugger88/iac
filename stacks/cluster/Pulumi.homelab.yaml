@@ -1,0 +1,6 @@
+# Non-secret settings of the `homelab` stack. Set the rest per README "Configuration" (`pulumi config set`):
+# secrets land here encrypted by the stack's secrets provider (OpenBao transit `homelab-pulumi`).
+config:
+  homelab-cluster:clusterName: homelab
+  homelab-cluster:artifactKeeperHost: artifacts.homelab.internal
+  homelab-cluster:gitopsRepoUrl: https://github.com/superjugger88/gitops.git

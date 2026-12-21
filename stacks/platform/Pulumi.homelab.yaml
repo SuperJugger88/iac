@@ -1,0 +1,18 @@
+# Non-secret settings of the `homelab` stack. Set the rest per README "Configuration" (`pulumi config set`):
+# secrets land here encrypted by the stack's secrets provider (OpenBao transit `homelab-pulumi`).
+# Each `enable*` switches on a component once its service runs in the cluster.
+config:
+  homelab-platform:internalDomain: homelab.internal
+  homelab-platform:openbaoAddress: https://bao.homelab.internal
+  homelab-platform:openbaoInternalAddress: http://openbao.openbao.svc.cluster.local:8200
+  homelab-platform:kubernetesHost: https://kubernetes.default.svc
+  homelab-platform:zitadelDomain: auth.homelab.internal
+  homelab-platform:artifactKeeperHost: artifacts.homelab.internal
+  homelab-platform:gitlabUrl: https://gitlab.homelab.internal
+  homelab-platform:gitlabGroup: homelab
+  homelab-platform:saltHostNames:
+    - gitlab.homelab.internal
+  homelab-platform:daggerEngine: tcp://dagger-engine.dagger.svc.cluster.local:1234
+  homelab-platform:enableArtifactKeeper: "false"
+  homelab-platform:enableObjectStorage: "false"
+  homelab-platform:enableGitLab: "false"
