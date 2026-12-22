@@ -3,11 +3,14 @@
 package main
 
 import (
+	"os"
+
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 
 	"github.com/superjugger88/iac/internal/artifactkeeper"
 	"github.com/superjugger88/iac/internal/gitlab"
+	"github.com/superjugger88/iac/internal/migration"
 	"github.com/superjugger88/iac/internal/openbao"
 	"github.com/superjugger88/iac/internal/sso"
 	"github.com/superjugger88/iac/internal/storage"
@@ -15,6 +18,9 @@ import (
 
 func main() {
 	pulumi.Run(func(ctx *pulumi.Context) error {
+		if err := migration.AdoptTopLevel(ctx); err != nil {
+			return err
+		}
 		cfg := config.New(ctx, "")
 		domain := cfg.Require("internalDomain")
 		var saltMasterCIDRs, saltHostNames []string
@@ -60,7 +66,7 @@ func main() {
 		var ci *artifactkeeper.CI
 		if cfg.GetBool("enableGitLab") {
 			url, group := cfg.Require("gitlabUrl"), cfg.Require("gitlabGroup")
-			if _, err := gitlab.New(ctx, "gitlab", gitlab.Args{
+			args := gitlab.Args{
 				URL:                    url,
 				Token:                  cfg.RequireSecret("gitlabToken"),
 				Group:                  group,
@@ -68,7 +74,11 @@ func main() {
 				ArtifactKeeperHost:     akHost,
 				OpenBaoInternalAddress: cfg.Require("openbaoInternalAddress"),
 				OpenBao:                bao,
-			}); err != nil {
+			}
+			if err := gitlabPipelines(cfg, &args); err != nil {
+				return err
+			}
+			if _, err := gitlab.New(ctx, "gitlab", args); err != nil {
 				return err
 			}
 			ci = &artifactkeeper.CI{Issuer: url, Group: group}
@@ -96,4 +106,44 @@ func main() {
 		}
 		return nil
 	})
+}
+
+// gitlabPipelines reads the optional GitLab settings of the mirrored projects: GitHub status reports, Slack
+// alerts and the `iac` Pulumi pipelines (`pulumiCi`, with the state keys of the provision `state` host).
+func gitlabPipelines(cfg *config.Config, args *gitlab.Args) error {
+	if err := cfg.GetObject("gitlabMirrors", &args.Mirrors); err != nil {
+		return err
+	}
+	if token, err := cfg.TrySecret("githubStatusToken"); err == nil {
+		args.GitHubStatusToken = token
+	}
+	if webhook, err := cfg.TrySecret("gitlabSlackWebhook"); err == nil {
+		args.SlackWebhook = webhook
+	}
+	var p struct {
+		BackendURL      string `json:"backendUrl"`
+		StateCACertFile string `json:"stateCaCertFile"`
+		SealAddress     string `json:"sealAddress"`
+		SealCACertFile  string `json:"sealCaCertFile"`
+	}
+	if err := cfg.GetObject("pulumiCi", &p); err != nil || p.BackendURL == "" {
+		return err
+	}
+	stateCA, err := os.ReadFile(p.StateCACertFile)
+	if err != nil {
+		return err
+	}
+	sealCA, err := os.ReadFile(p.SealCACertFile)
+	if err != nil {
+		return err
+	}
+	args.Pulumi = &gitlab.PulumiCI{
+		BackendURL:      p.BackendURL,
+		AccessKeyID:     cfg.RequireSecret("pulumiStateAccessKey"),
+		SecretAccessKey: cfg.RequireSecret("pulumiStateSecretKey"),
+		StateCACert:     string(stateCA),
+		SealAddress:     p.SealAddress,
+		SealCACert:      string(sealCA),
+	}
+	return nil
 }

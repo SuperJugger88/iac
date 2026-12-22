@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -19,7 +20,7 @@ func TestNew(t *testing.T) {
 			GitopsRepoURL:       "https://github.com/superjugger88/gitops.git",
 			LoadBalancerCIDR:    "10.0.0.240/28",
 			ArtifactKeeperHost:  "artifacts.homelab.internal",
-			Seal:                SealArgs{Address: "https://192.168.1.5:8200", Token: pulumi.String("s.seal"), CACertFile: "/dev/null"},
+			Seal:                SealArgs{Address: "https://192.168.1.5:8200", Token: pulumi.String("s.seal"), CACertFile: "/dev/null", CIIssuer: "https://gitlab.homelab.internal", CIProject: "homelab/iac"},
 			RootCACert:          "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----",
 			CosignPublicKey:     "-----BEGIN PUBLIC KEY-----\nv1\n-----END PUBLIC KEY-----",
 			ArtifactKeeperReady: true,
@@ -31,6 +32,9 @@ func TestNew(t *testing.T) {
 	}
 	if len(created) < 15 {
 		t.Fatalf("expected >= 15 resources, got %d", len(created))
+	}
+	if !slices.Contains(created, "vault:jwt/authBackendRole:AuthBackendRole:pulumi-ci") {
+		t.Error("seal OpenBao has no pulumi-ci role for the iac pipelines")
 	}
 }
 

@@ -4,3 +4,6 @@ config:
   homelab-cluster:clusterName: homelab
   homelab-cluster:artifactKeeperHost: artifacts.homelab.internal
   homelab-cluster:gitopsRepoUrl: https://github.com/superjugger88/gitops.git
+  # Protected pipelines of this project decrypt stack secrets on the seal OpenBao (needs platformStack).
+  homelab-cluster:gitlabUrl: https://gitlab.homelab.internal
+  homelab-cluster:gitlabIacProject: homelab/iac

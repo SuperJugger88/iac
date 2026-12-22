@@ -176,7 +176,7 @@ func New(ctx *pulumi.Context, name string, args Args, opts ...pulumi.ResourceOpt
 	if err != nil {
 		return nil, err
 	}
-	sealToken, err := autoUnseal(ctx, args.Seal, parent)
+	sealToken, err := autoUnseal(ctx, args.Seal, args.RootCACert, parent)
 	if err != nil {
 		return nil, err
 	}

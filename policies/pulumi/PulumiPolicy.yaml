@@ -1,0 +1,3 @@
+# Policy pack of both stacks: `pulumi preview --policy-pack policies/pulumi` (the GitLab pipeline does it).
+description: homelab guardrails for CI secrets, GitLab exposure, CI token lifetime and transit keys
+runtime: opa

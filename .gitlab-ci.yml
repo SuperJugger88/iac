@@ -1,0 +1,66 @@
+# Pipeline of this repository's GitLab mirror (gitops `git-mirror`): ci-flow checks, `pulumi preview` of both
+# stacks on every branch with the policy pack, and the daily drift run (schedule `iac-drift`), against the real
+# platform from inside the cluster. Every variable here comes from iac itself (internal/gitlab, cluster seal role).
+include:
+  - component: $CI_SERVER_FQDN/homelab/ci-flow/dagger@v2.8.0
+    inputs:
+      github-repository: superjugger88/iac
+
+dagger-check:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH
+
+.pulumi:
+  image:
+    name: pulumi/pulumi-go:3.282.0@sha256:7772d394ad681653de43c9555843946abce3499b59baefbc897627ef453eb17e
+    entrypoint: [""]
+  interruptible: true
+  # Stack secrets decrypt through transit on the seal OpenBao, as role pulumi-ci (protected refs only).
+  id_tokens:
+    OPENBAO_SEAL_ID_TOKEN:
+      aud: openbao-seal
+  variables:
+    PULUMI_SKIP_UPDATE_CHECK: "true"
+  before_script:
+    - |
+      VAULT_TOKEN=$(curl -fsS --cacert "$VAULT_CACERT" -X POST "$VAULT_ADDR/v1/auth/jwt/login" \
+        -d "{\"role\":\"$PULUMI_JWT_ROLE\",\"jwt\":\"$OPENBAO_SEAL_ID_TOKEN\"}" |
+        sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p')
+      test -n "$VAULT_TOKEN"
+      export VAULT_TOKEN
+      pulumi login "$PULUMI_BACKEND_URL"
+      # Certificate paths in the stack config are the operator's; point them at this job's copies.
+      (cd stacks/cluster && pulumi config set --stack homelab sealCaCertFile "$VAULT_CACERT")
+      if (cd stacks/platform && pulumi config get --stack homelab --path pulumiCi.backendUrl >/dev/null 2>&1); then
+        (cd stacks/platform &&
+          pulumi config set --stack homelab --path pulumiCi.stateCaCertFile "$AWS_CA_BUNDLE" &&
+          pulumi config set --stack homelab --path pulumiCi.sealCaCertFile "$VAULT_CACERT")
+      fi
+
+pulumi-preview:
+  extends: .pulumi
+  stage: test
+  script:
+    - |
+      for s in cluster platform; do
+        (cd "stacks/$s" && pulumi preview --stack homelab --diff --policy-pack ../../policies/pulumi) || exit 1
+      done
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+# A failed run is drift: the Slack integration of the project reports broken pipelines.
+pulumi-drift:
+  extends: .pulumi
+  stage: test
+  script:
+    - |
+      for s in cluster platform; do
+        (cd "stacks/$s" && pulumi refresh --stack homelab --preview-only --expect-no-changes) || exit 1
+      done
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"

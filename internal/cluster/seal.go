@@ -10,8 +10,11 @@ import (
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault"
+	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/jwt"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/transit"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/superjugger88/iac/internal/gitlab"
 )
 
 // SealArgs reach the seal OpenBao outside the cluster (provision role `seal`); Address is
@@ -21,6 +24,11 @@ type SealArgs struct {
 	Token      pulumi.StringInput
 	CACertFile string
 	CACert     string
+	// GitLab (e.g. https://gitlab.homelab.internal) and the project path of `iac` (e.g. homelab/iac), whose
+	// protected pipelines may decrypt stack secrets with role gitlab.PulumiRole. Needs the platform's
+	// RootCACert, which GitLab's certificate chains to; empty skips it.
+	CIIssuer  string
+	CIProject string
 }
 
 const (
@@ -45,7 +53,7 @@ func sealStanza() string {
 
 // autoUnseal creates the transit keys on the seal OpenBao and a periodic token that may only
 // encrypt/decrypt with the unseal key. The cluster OpenBao renews the token itself; the key never leaves the seal host.
-func autoUnseal(ctx *pulumi.Context, args SealArgs, parent pulumi.ResourceOption) (pulumi.StringOutput, error) {
+func autoUnseal(ctx *pulumi.Context, args SealArgs, rootCACert string, parent pulumi.ResourceOption) (pulumi.StringOutput, error) {
 	provider, err := vault.NewProvider(ctx, "openbao-seal", &vault.ProviderArgs{
 		Address:       pulumi.String(args.Address),
 		Token:         args.Token,
@@ -94,7 +102,50 @@ path "transit/decrypt/` + unsealKeyName + `" { capabilities = ["update"] }`),
 	if err != nil {
 		return pulumi.StringOutput{}, err
 	}
+	if args.CIIssuer != "" && rootCACert != "" {
+		if err := pulumiCI(ctx, args, rootCACert, opts); err != nil {
+			return pulumi.StringOutput{}, err
+		}
+	}
 	return token.ClientToken, nil
+}
+
+// pulumiCI lets protected pipelines of `iac` decrypt and encrypt stack secrets for `pulumi preview` and
+// drift runs, through a GitLab ID token with audience `openbao-seal`; nothing else on the seal host.
+func pulumiCI(ctx *pulumi.Context, args SealArgs, rootCACert string, opts []pulumi.ResourceOption) error {
+	policy, err := vault.NewPolicy(ctx, gitlab.PulumiRole, &vault.PolicyArgs{
+		Name: pulumi.String(gitlab.PulumiRole),
+		Policy: pulumi.String(`path "transit/encrypt/` + stateKeyName + `" { capabilities = ["update"] }
+path "transit/decrypt/` + stateKeyName + `" { capabilities = ["update"] }`),
+	}, opts...)
+	if err != nil {
+		return err
+	}
+	backend, err := jwt.NewAuthBackend(ctx, "seal-jwt-gitlab", &jwt.AuthBackendArgs{
+		Path:               pulumi.String("jwt"),
+		Type:               pulumi.String("jwt"),
+		OidcDiscoveryUrl:   pulumi.String(args.CIIssuer),
+		OidcDiscoveryCaPem: pulumi.String(rootCACert),
+		BoundIssuer:        pulumi.String(args.CIIssuer),
+	}, opts...)
+	if err != nil {
+		return err
+	}
+	_, err = jwt.NewAuthBackendRole(ctx, gitlab.PulumiRole, &jwt.AuthBackendRoleArgs{
+		Backend:        backend.Path,
+		RoleName:       pulumi.String(gitlab.PulumiRole),
+		RoleType:       pulumi.String("jwt"),
+		UserClaim:      pulumi.String("project_path"),
+		BoundAudiences: pulumi.ToStringArray([]string{"openbao-seal"}),
+		BoundClaims: pulumi.StringMap{
+			"project_path":  pulumi.String(args.CIProject),
+			"ref_protected": pulumi.String("true"),
+		},
+		TokenPolicies: pulumi.StringArray{policy.Name},
+		TokenTtl:      pulumi.Int(3600),
+		TokenMaxTtl:   pulumi.Int(3600),
+	}, opts...)
+	return err
 }
 
 // sealService maps `openbao-seal.openbao.svc` onto the seal host's IP: the cluster OpenBao unseals and

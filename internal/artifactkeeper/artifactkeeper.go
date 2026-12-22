@@ -81,6 +81,8 @@ var remoteRepos = []repoSpec{
 	{key: "github-remote", format: "generic", upstream: "https://github.com"},
 	{key: "github-raw-remote", format: "generic", upstream: "https://raw.githubusercontent.com"},
 	{key: "gitlab-packages-remote", format: "generic", upstream: "https://packages.gitlab.com"},
+	// Pulumi resource plugins for the `iac` pipelines (PULUMI_PLUGIN_DOWNLOAD_URL_OVERRIDES).
+	{key: "pulumi-remote", format: "generic", upstream: "https://get.pulumi.com"},
 }
 
 // HTTP Helm repositories of `gitops/appsets/platform.yaml`; OCI charts come through the image remotes.

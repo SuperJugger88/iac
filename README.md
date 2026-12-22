@@ -20,6 +20,9 @@ boundaries and hands everything else to `gitops`.
     - gitlab/
     - mirrors/    # registry → Artifact Keeper remote, shared by Talos mirrors and the remotes
     - mocks/      # offline Pulumi mocks for unit tests
+    - migration/  # aliases for resources moved out of the former single stack
+  - policies/pulumi/  # CrossGuard policy pack (OPA/Rego) for preview and up
+  - scripts/      # migrate-state.sh
   - sdks/         # generated SDKs of the bridged Terraform providers
 ```
 
@@ -68,10 +71,23 @@ which switches every platform chart to Artifact Keeper.
   Kubernetes runner (token in `secret/ci/gitlab-runner` for the `gitops` runner release), group CI/CD variables
   (`DAGGER_ENGINE`, Artifact Keeper package and Trivy proxies, `COSIGN_SIGNING_KEY`, `OPENBAO_ADDR`,
   `OPENBAO_JWT_ROLE`), and the OpenBao JWT role `ci-cosign`: only protected branches and tags of the group sign,
-  through transit, so no signing key lives in CI.
+  through transit, so no signing key lives in CI. Per entry of `gitlabMirrors`, a project filled by gitops
+  `git-mirror` (group access token in `secret/ci/git-mirror`), every branch and tag protected so only that token
+  pushes, an optional Slack integration (`gitlabSlackWebhook`) for broken pipelines, and the group variable
+  `GITHUB_STATUS_TOKEN` (`githubStatusToken`) that reports pipelines to GitHub. Project `iac` also gets the state
+  store credentials, the seal address and role `pulumi-ci` (`pulumiCi`), and the schedule `iac-drift`.
 
-GitHub CI needs nothing from here: the homelab repositories run on GitHub-hosted runners with the Dagger
-engine inside the job (`ci-flow`).
+## CI
+
+GitHub-hosted runners keep running `ci-flow` on every pull request. The GitLab mirror runs [`.gitlab-ci.yml`](.gitlab-ci.yml)
+inside the platform: `pulumi preview` of both stacks with the policy pack on every branch, and daily
+`pulumi refresh --preview-only --expect-no-changes` (drift). Jobs read state through the state store keys and log in
+to the seal OpenBao with their GitLab OIDC token (role `pulumi-ci`, cluster stack, `gitlabUrl` + `gitlabIacProject`:
+protected refs only, transit `homelab-pulumi` encrypt/decrypt only). Since every mirrored branch is protected, anyone
+who can push a branch to GitHub can run a preview with these credentials: keep GitHub write access to admins.
+
+[`policies/pulumi`](policies/pulumi) (Rego, `pulumi-policy-opa`) denies unmasked secret-like CI variables, public
+GitLab projects, CI tokens living longer than an hour and deletable transit keys; `opa test` runs in `dagger check`.
 
 ## Bootstrap
 
@@ -92,6 +108,10 @@ Non-secret values are committed in each stack's `Pulumi.homelab.yaml`. Set the r
   (`https://<seal-host-ip>:8200`; an IP, since Knot DNS starts after OpenBao), `sealToken` (secret, an admin
   token of the seal OpenBao), `sealCaCertFile` (copy of the seal host's `/etc/openbao/tls/tls.crt`; copy it
   again whenever Salt reissues it), `platformStack` (step 3).
+- Cluster, for CI: `gitlabUrl`, `gitlabIacProject` (committed) create the `pulumi-ci` JWT role on the seal.
+- Platform, for CI (optional): `gitlabMirrors` (committed), `githubStatusToken` (secret, fine-grained GitHub token
+  with commit statuses write), `gitlabSlackWebhook` (secret), `pulumiCi` (`backendUrl`,
+  `stateCaCertFile`, `sealAddress`, `sealCaCertFile`) with secrets `pulumiStateAccessKey`/`pulumiStateSecretKey`.
 - Platform: `openbaoToken`, `kubernetesCaCert`, `saltMasterCidrs`, `zitadelJwtProfileJson`, `zitadelOrgId`,
   `samlApps` (optional), `artifactKeeperToken` (an admin API token from the first admin login), `gitlabToken`
   (an admin personal access token, scope `api`). The providers verify TLS against the system trust store, so the
@@ -116,6 +136,13 @@ export VAULT_ADDR=<sealAddress> VAULT_TOKEN=<seal admin token> VAULT_CACERT=<sea
 for s in cluster platform; do (cd stacks/$s && pulumi stack select -c homelab && pulumi stack change-secrets-provider hashivault://homelab-pulumi); done
 ```
 
+### Migrating from the single stack `homelab-iac`
+
+Run once, before the first `pulumi up` of either stack: `scripts/migrate-state.sh <source-stack>` moves every
+resource whose type and name a stack's preview would create out of the old stack (`pulumi state move`) and lists
+what stays behind. `internal/migration` aliases the moved resources to their new parents; drop it after one
+`pulumi up` per stack.
+
 ## SDKs
 
 `sdks/` holds the Go SDKs of the bridged Terraform providers in `stacks/platform/Pulumi.yaml` (`packages`).
@@ -126,5 +153,6 @@ the result to the repository's `sdks/`, then `go mod tidy` inside the SDK; never
 
 ```sh
 mise install
-dagger check --env ci   # go build/test, golangci-lint, staticcheck, Trivy, zizmor
+dagger check --env ci   # go build/test, golangci-lint, staticcheck, Trivy, zizmor, opa test, and
+                        # go test -tags=integration against an OpenBao dev server
 ```
