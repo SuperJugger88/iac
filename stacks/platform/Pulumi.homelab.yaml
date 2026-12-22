@@ -13,6 +13,12 @@ config:
   homelab-platform:saltHostNames:
     - gitlab.homelab.internal
   homelab-platform:daggerEngine: tcp://dagger-engine.dagger.svc.cluster.local:1234
+  # GitHub repositories mirrored into the GitLab group by the gitops `git-mirror` CronJob.
+  homelab-platform:gitlabMirrors:
+    - ci-flow
+    - gitops
+    - iac
+    - provision
   homelab-platform:enableArtifactKeeper: "false"
   homelab-platform:enableObjectStorage: "false"
   homelab-platform:enableGitLab: "false"

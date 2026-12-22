@@ -1,6 +1,8 @@
 package gitlab
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -13,7 +15,7 @@ import (
 
 // The platform components together, as the platform stack composes them.
 func TestPlatform(t *testing.T) {
-	if _, err := mocks.Run(t, func(ctx *pulumi.Context) error {
+	created, err := mocks.Run(t, func(ctx *pulumi.Context) error {
 		bao, err := openbao.New(ctx, "openbao", openbao.Args{
 			Address:          "https://bao.homelab.internal",
 			Token:            pulumi.String("s.test"),
@@ -47,9 +49,47 @@ func TestPlatform(t *testing.T) {
 			ArtifactKeeperHost:     "artifacts.homelab.internal",
 			OpenBaoInternalAddress: "http://openbao.openbao.svc.cluster.local:8200",
 			OpenBao:                bao,
+			Mirrors:                []string{"gitops", "iac"},
+			GitHubStatusToken:      pulumi.String("github_pat_test"),
+			SlackWebhook:           pulumi.String("https://hooks.slack.test/x"),
+			Pulumi: &PulumiCI{
+				BackendURL:      "s3://pulumi-state?endpoint=https://state.homelab.internal:9000",
+				AccessKeyID:     pulumi.String("pulumi"),
+				SecretAccessKey: pulumi.String("secret"),
+				StateCACert:     "state-ca",
+				SealAddress:     "https://openbao-seal.openbao.svc:8200",
+				SealCACert:      "seal-ca",
+			},
 		})
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("synthesis failed: %v", err)
+	}
+	for _, want := range []string{
+		"gitlab:index/groupAccessToken:GroupAccessToken:git-mirror",
+		"vault:kv/secretV2:SecretV2:git-mirror-token",
+		"gitlab:index/branchProtection:BranchProtection:gitops-branches",
+		"gitlab:index/tagProtection:TagProtection:iac-tags",
+		"gitlab:index/integrationSlack:IntegrationSlack:gitops-slack",
+		"gitlab:index/projectVariable:ProjectVariable:iac-aws_secret_access_key",
+		"gitlab:index/pipelineSchedule:PipelineSchedule:iac-drift",
+		"gitlab:index/groupVariable:GroupVariable:PULUMI_PLUGIN_DOWNLOAD_URL_OVERRIDES",
+	} {
+		if !slices.Contains(created, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	// Only iac runs Pulumi: no other mirror gets the state keys.
+	if slices.Contains(created, "gitlab:index/projectVariable:ProjectVariable:gitops-aws_secret_access_key") {
+		t.Error("state keys leaked to a non-iac project")
+	}
+}
+
+// The overrides are matched in order: the GitHub-hosted plugins must come before the catch-all.
+func TestPluginOverridesOrder(t *testing.T) {
+	got := strings.Split(pluginOverrides("ak.test"), ",")
+	if len(got) != 4 || !strings.HasPrefix(got[0], "^talos$=") || !strings.HasPrefix(got[1], "^zitadel$=") || !strings.HasPrefix(got[2], "^policy-opa$=") || !strings.HasPrefix(got[3], "^.*$=https://ak.test/api/v1/repositories/pulumi-remote/download/releases/plugins") {
+		t.Fatalf("unexpected overrides: %q", got)
 	}
 }

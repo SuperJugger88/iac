@@ -9,10 +9,14 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 
 	"github.com/superjugger88/iac/internal/cluster"
+	"github.com/superjugger88/iac/internal/migration"
 )
 
 func main() {
 	pulumi.Run(func(ctx *pulumi.Context) error {
+		if err := migration.AdoptTopLevel(ctx); err != nil {
+			return err
+		}
 		cfg := config.New(ctx, "")
 		var controlPlaneIPs, workerIPs []string
 		cfg.RequireObject("controlPlaneIps", &controlPlaneIPs)
@@ -37,6 +41,8 @@ func main() {
 				Token:      cfg.RequireSecret("sealToken"),
 				CACertFile: sealCACertFile,
 				CACert:     string(sealCACert),
+				CIIssuer:   cfg.Get("gitlabUrl"),
+				CIProject:  cfg.Get("gitlabIacProject"),
 			},
 		}
 		if name := cfg.Get("platformStack"); name != "" {

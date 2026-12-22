@@ -1,0 +1,12 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: iac
+  description: Pulumi stacks homelab-cluster (Talos, seal OpenBao) and homelab-platform (OpenBao, Zitadel, GitLab)
+  annotations:
+    github.com/project-slug: superjugger88/iac
+spec:
+  type: infrastructure
+  lifecycle: production
+  owner: group:platform-admins
+  system: homelab
