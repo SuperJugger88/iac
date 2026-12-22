@@ -2,7 +2,7 @@
 # stacks on every branch with the policy pack, and the daily drift run (schedule `iac-drift`), against the real
 # platform from inside the cluster. Every variable here comes from iac itself (internal/gitlab, cluster seal role).
 include:
-  - component: $CI_SERVER_FQDN/homelab/ci-flow/dagger@v2.8.0
+  - component: $CI_SERVER_FQDN/homelab/ci-flow/dagger@v2.8.1
     inputs:
       github-repository: superjugger88/iac
 

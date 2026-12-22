@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   dagger:
-    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@84955d63570b466239306c4b0887ac23ccc47b50 # v2.8.0
+    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@2ae4d4a81ddb82127d51ff9c3ce245a549efaed9 # v2.8.1
     # The called workflow's publish job declares these; GitHub requires them even when publish is off.
     permissions:
       contents: read
