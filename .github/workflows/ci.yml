@@ -14,7 +14,9 @@ concurrency:
 
 jobs:
   dagger:
-    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@2ae4d4a81ddb82127d51ff9c3ce245a549efaed9 # v2.8.1
+    uses: superjugger88/ci-flow/.github/workflows/dagger.yml@c6d3db3da252086e2df1157cf23ae9a0183f401a # v2.9.0
+    secrets:
+      dagger-cloud-token: ${{ secrets.DAGGER_CLOUD_TOKEN }}
     # The called workflow's publish job declares these; GitHub requires them even when publish is off.
     permissions:
       contents: read
