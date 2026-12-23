@@ -4,3 +4,19 @@ go = "1.27.5"
 pulumi = "3.282.0"
 talosctl = "1.14.8"
 dagger = "1.0.0"
+golangci-lint = "2.16.0"
+staticcheck = "2026.2.2"
+opa = "1.23.3"
+shellcheck = "0.12.0"
+
+# The CI gate (`dagger check --env ci`) adds what needs containers: integration tests, Trivy, -race.
+[tasks.check]
+description = "Lint and test with the local toolchain"
+run = [
+  "go vet ./...",
+  "go test ./...",
+  "golangci-lint run ./...",
+  "staticcheck ./...",
+  "opa test --v0-compatible policies/pulumi",
+  "git ls-files -z '*.sh' | xargs -0 shellcheck",
+]

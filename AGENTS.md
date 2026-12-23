@@ -15,4 +15,5 @@ Foundation and stateful API configuration with **Pulumi** (Go), as two stacks ov
 - `sdks/` is generated (`pulumi package add`); never edit it by hand.
 - Never put signing keys into CI secrets: CI signs through OpenBao transit (`internal/gitlab`).
 - Tests use `internal/mocks`; synthesize components offline, never call real providers.
-- Verify before committing: `dagger check --env ci` (runs `go`, `golangci-lint`, `staticcheck`, Trivy, zizmor).
+- Verify before committing: `mise run check` (seconds); CI runs the full gate, `dagger check --env ci`
+  (adds integration tests, `-race`, Trivy, zizmor).
