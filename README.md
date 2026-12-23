@@ -153,6 +153,7 @@ the result to the repository's `sdks/`, then `go mod tidy` inside the SDK; never
 
 ```sh
 mise install
-dagger check --env ci   # go build/test, golangci-lint, staticcheck, Trivy, zizmor, opa test, and
+mise run check          # seconds, local toolchain: go vet/test, golangci-lint, staticcheck, opa test, shellcheck
+dagger check --env ci   # CI gate: go build/test -race, golangci-lint, staticcheck, Trivy, zizmor, opa test, and
                         # go test -tags=integration against an OpenBao dev server
 ```
